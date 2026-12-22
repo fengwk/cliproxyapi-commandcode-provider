@@ -53,6 +53,14 @@ func TestStoreConfigRegistersAndReconfigures(t *testing.T) {
 		t.Fatalf("store-installed plugin missing from list")
 	}
 
+	// Wait for the host's config file watcher to finish bootstrapping before
+	// PUTting config changes; CPA starts listening before its watcher attaches
+	// the management reload hook, so a PUT in that ~100ms window can be missed.
+	watcherDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(watcherDeadline) && !strings.Contains(h.stdout.String(), "file watcher started") {
+		time.Sleep(25 * time.Millisecond)
+	}
+
 	configPath := "/v0/management/plugins/" + pluginID + "/config"
 	status, body = h.doJSON(t, http.MethodGet, configPath, nil, managementHeaders())
 	if status != http.StatusOK {
@@ -89,5 +97,5 @@ func TestStoreConfigRegistersAndReconfigures(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("store config reconfigure did not take effect: status %d body %s", status, truncate(body, 300))
+	t.Fatalf("store config reconfigure did not take effect: status %d body %s\nput payload: %s\nhost log:\n%s", status, truncate(body, 300), payload, h.stdout.String())
 }

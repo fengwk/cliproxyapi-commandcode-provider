@@ -80,10 +80,16 @@ class ToolCase(unittest.TestCase):
         self.assertEqual(len(models), ENTRY_COUNT)
 
     def test_identifier_values_and_getters_are_not_recorded(self):
-        entries = [entry(0, ',provider:QF,spec:nN,get hidden(){return!isLive("x")}')] + base_entries(ENTRY_COUNT - 1, 1)
+        entries = [entry(0, ',provider:tB.ANTHROPIC,spec:nN,get hidden(){return!isLive("x")}')] + base_entries(ENTRY_COUNT - 1, 1)
         models = self.extract(bundle(entries))["models"]
         self.assertEqual(models[0], {"id": "model-0", "name": "Model 0", "inputModalities": ["text"]})
         self.assertNotIn("provider", models[0])
+
+    def test_malformed_dotted_identifier_fails(self):
+        source = bundle([entry(0, ',provider:tB.')] + base_entries(ENTRY_COUNT - 1, 1))
+        done = self.run_tool("extract", "--bundle", self.write("cli.mjs", source), "--version", VERSION)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn("error:", done.stderr)
 
     # --- 2. the supported fact literals -------------------------------------
     def test_supported_fact_literals(self):

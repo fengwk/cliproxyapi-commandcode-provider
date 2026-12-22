@@ -39,7 +39,7 @@ plugins:
     cliproxyapi-commandcode-provider:
       enabled: true
       # Default only, never a global switch and never automatic:
-      #   cli      (default) POST <base-url>/alpha/generate (NDJSON)
+      #   cli      (default) POST <base-url>/v1/generate (NDJSON)
       #   provider           POST <base-url>/provider/v1/*
       # Applies to legacy auth files that omit root mode, and to POST /keys
       # when mode is absent. An explicit per-auth mode is unchanged by this

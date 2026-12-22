@@ -55,6 +55,88 @@ type Decoder struct {
 	cacheWrite *int64
 }
 
+// DecodeResponseBody decompresses a buffered HTTP response body according to
+// contentEncoding (identity/gzip/deflate/br) under a strict decoded-size cap.
+// Unknown or stacked encodings fail closed.
+func DecodeResponseBody(body []byte, contentEncoding string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, encodingError("invalid decode limit")
+	}
+	encoding := strings.ToLower(strings.TrimSpace(contentEncoding))
+	if strings.Contains(encoding, ",") {
+		return nil, encodingError("multiple content encodings are not supported")
+	}
+	if encoding == "" || encoding == "identity" || encoding == "none" {
+		if int64(len(body)) > maxBytes {
+			return nil, &Error{Code: CodeContentNotDecodable, Message: "response body exceeded the maximum decoded size", HTTPStatus: 502}
+		}
+		return body, nil
+	}
+	src, closers, err := wrapDecompressor(bytes.NewReader(body), encoding)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}()
+	out, errRead := io.ReadAll(&limitedReader{r: src, remaining: maxBytes + 1})
+	if errRead != nil {
+		if errors.Is(errRead, errDecodedTooBig) {
+			return nil, &Error{Code: CodeContentNotDecodable, Message: "response body exceeded the maximum decoded size", HTTPStatus: 502}
+		}
+		return nil, encodingError("failed to decode compressed response body")
+	}
+	if int64(len(out)) > maxBytes {
+		return nil, &Error{Code: CodeContentNotDecodable, Message: "response body exceeded the maximum decoded size", HTTPStatus: 502}
+	}
+	return out, nil
+}
+
+func wrapDecompressor(reader io.Reader, encoding string) (io.Reader, []io.Closer, error) {
+	var (
+		src     io.Reader = reader
+		closers []io.Closer
+	)
+	switch encoding {
+	case "", "identity", "none":
+	case "gzip", "x-gzip":
+		zr, err := gzip.NewReader(src)
+		if err != nil {
+			return nil, nil, encodingError("failed to open gzip stream")
+		}
+		closers = append(closers, zr)
+		src = zr
+	case "deflate":
+		buffered := bufio.NewReader(src)
+		header, peekErr := buffered.Peek(2)
+		if len(header) == 2 && looksLikeZlib(header) {
+			zr, err := zlib.NewReader(buffered)
+			if err != nil {
+				return nil, nil, encodingError("failed to open zlib stream")
+			}
+			closers = append(closers, zr)
+			src = zr
+		} else if peekErr == nil || len(header) > 0 {
+			fr := flate.NewReader(buffered)
+			closers = append(closers, fr)
+			src = fr
+		} else {
+			return nil, nil, encodingError("failed to open deflate stream")
+		}
+	case "br":
+		// brotli.Reader surfaces corruption lazily on Read and never fails at
+		// construction, so it is not registered as a closer and a damaged
+		// stream becomes the typed read path error. Its output still rides the
+		// single total decoded-size cap shared with the other encodings.
+		src = brotli.NewReader(src)
+	default:
+		return nil, nil, encodingError("unsupported content encoding")
+	}
+	return src, closers, nil
+}
+
 // NewDecoder wraps reader with the decompressor implied by contentEncoding.
 // Unknown encodings fail closed instead of assuming identity.
 func NewDecoder(reader io.Reader, contentEncoding string) (*Decoder, error) {
@@ -66,44 +148,9 @@ func NewDecoder(reader io.Reader, contentEncoding string) (*Decoder, error) {
 		return nil, encodingError("multiple content encodings are not supported")
 	}
 
-	var (
-		src     io.Reader = reader
-		closers []io.Closer
-	)
-	switch encoding {
-	case "", "identity", "none":
-	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(src)
-		if err != nil {
-			return nil, encodingError("failed to open gzip stream")
-		}
-		closers = append(closers, zr)
-		src = zr
-	case "deflate":
-		buffered := bufio.NewReader(src)
-		header, peekErr := buffered.Peek(2)
-		if len(header) == 2 && looksLikeZlib(header) {
-			zr, err := zlib.NewReader(buffered)
-			if err != nil {
-				return nil, encodingError("failed to open zlib stream")
-			}
-			closers = append(closers, zr)
-			src = zr
-		} else if peekErr == nil || len(header) > 0 {
-			fr := flate.NewReader(buffered)
-			closers = append(closers, fr)
-			src = fr
-		} else {
-			return nil, encodingError("failed to open deflate stream")
-		}
-	case "br":
-		// brotli.Reader surfaces corruption lazily on Read and never fails at
-		// construction, so it is not registered as a closer and a damaged
-		// stream becomes the typed read path error. Its output still rides the
-		// single total decoded-size cap shared with the other encodings.
-		src = brotli.NewReader(src)
-	default:
-		return nil, encodingError("unsupported content encoding")
+	src, closers, err := wrapDecompressor(reader, encoding)
+	if err != nil {
+		return nil, err
 	}
 
 	d := &Decoder{

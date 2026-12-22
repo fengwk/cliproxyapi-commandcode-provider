@@ -1,8 +1,8 @@
 {
   "source": "Installed command-code CLI static catalog, facts only",
-  "cli_version": "1.88.5",
-  "bundle_sha256": "c75b34df6487de034c4419b8919432309c966505c20b76a361dea9db80cda2fc",
-  "date": "2026-11-09",
+  "cli_version": "1.100.1",
+  "bundle_sha256": "b48e2a24f8dfafb24e3c12f7ed3c31f39ac3be958725b5c72bf00045323b66dc",
+  "date": "2026-12-22",
   "models": [
     {
       "id": "claude-sonnet-5-5",
@@ -53,6 +53,23 @@
         "max"
       ],
       "contextWindow": 1000000
+    },
+    {
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000,
+      "reasoning": true
     },
     {
       "id": "claude-fable-5-1",
@@ -185,6 +202,57 @@
     {
       "id": "gpt-6-astra",
       "name": "GPT-6 Astra",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1050000,
+      "reasoning": true
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1050000,
+      "reasoning": true
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1050000,
+      "reasoning": true
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
       "inputModalities": [
         "text",
         "image"
@@ -602,6 +670,22 @@
       "reasoning": true
     },
     {
+      "id": "zai-org/GLM-5.4",
+      "name": "GLM-5.4",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "reasoning": true
+    },
+    {
       "id": "zai-org/GLM-5.3",
       "name": "GLM-5.3",
       "inputModalities": [
@@ -650,6 +734,23 @@
         "text"
       ],
       "contextWindow": 200000
+    },
+    {
+      "id": "minimax/minimax-m4",
+      "name": "MiniMax M4",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000,
+      "reasoning": true
     },
     {
       "id": "minimax/minimax-m3.1-flash",
@@ -765,6 +866,10 @@
         "text",
         "image"
       ],
+      "reasoningEfforts": [
+        "off",
+        "high"
+      ],
       "contextWindow": 1048576
     },
     {
@@ -774,6 +879,10 @@
         "text",
         "image"
       ],
+      "reasoningEfforts": [
+        "off",
+        "high"
+      ],
       "contextWindow": 1048576
     },
     {
@@ -782,6 +891,10 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoningEfforts": [
+        "off",
+        "high"
       ],
       "contextWindow": 1048576
     },
@@ -801,6 +914,22 @@
         "image"
       ],
       "contextWindow": 1000000
+    },
+    {
+      "id": "Qwen/Qwen4-Max",
+      "name": "Qwen 4 Max",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "off",
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "contextWindow": 1000000,
+      "reasoning": true
     },
     {
       "id": "Qwen/Qwen3.8-Omni-Flash",
@@ -960,6 +1089,23 @@
       "reasoning": true
     },
     {
+      "id": "stepfun/Step-5",
+      "name": "Step 5",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1000000,
+      "reasoning": true
+    },
+    {
       "id": "stepfun/Step-5-Preview",
       "name": "Step 5 Preview",
       "inputModalities": [
@@ -1012,6 +1158,35 @@
       "reasoning": true
     },
     {
+      "id": "tencent/hy4",
+      "name": "Tencent Hy4",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "contextWindow": 1024000,
+      "reasoning": true
+    },
+    {
+      "id": "tencent/hy4-flash",
+      "name": "Tencent Hy4 Flash",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "off",
+        "high"
+      ],
+      "contextWindow": 1024000,
+      "reasoning": true
+    },
+    {
       "id": "tencent/hy4-preview",
       "name": "Tencent Hy4 Preview",
       "inputModalities": [
@@ -1023,6 +1198,53 @@
         "high"
       ],
       "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "google/gemini-helium",
+      "name": "Gemini Helium",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "contextWindow": 1000000,
+      "reasoning": true
+    },
+    {
+      "id": "google/gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "contextWindow": 1000000,
+      "reasoning": true
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "name": "Gemini 4 Neon",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "contextWindow": 1000000,
       "reasoning": true
     },
     {
@@ -1189,6 +1411,92 @@
       "reasoning": true
     },
     {
+      "id": "thinkingmachines/inkling-2-mini",
+      "name": "Inkling 2 Mini",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small",
+      "name": "Inkling 2 Small",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "reasoning": true
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small:free",
+      "name": "Inkling 2 Small",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "maxOutputTokens": 131072,
+      "reasoning": true
+    },
+    {
+      "id": "recursive/flint-v1.1:free",
+      "name": "Flint 1.1",
+      "inputModalities": [
+        "text"
+      ],
+      "contextWindow": 262144,
+      "reasoning": true
+    },
+    {
+      "id": "recursive/flint-v1.0:free",
+      "name": "Flint",
+      "inputModalities": [
+        "text"
+      ],
+      "contextWindow": 262144,
+      "reasoning": true
+    },
+    {
+      "id": "reflection/beam-contributor:free",
+      "name": "Beam 1.0 Contributor",
+      "inputModalities": [
+        "text"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "maxOutputTokens": 131072,
+      "reasoning": true
+    },
+    {
       "id": "stealth/space-bunny-alpha",
       "name": "Space Bunny Alpha",
       "inputModalities": [
@@ -1225,6 +1533,30 @@
       "reasoning": true
     },
     {
+      "id": "stealth/tinsel-alpha:free",
+      "name": "Tinsel Alpha",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "stealth/crux-alpha:free",
+      "name": "Crux Alpha",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "off",
+        "high"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
       "id": "stealth/crouton-alpha",
       "name": "Crouton Alpha",
       "inputModalities": [
@@ -1244,7 +1576,7 @@
     },
     {
       "id": "reflection/beam:free",
-      "name": "Beam 1.0",
+      "name": "Beam 1.0 (Free)",
       "inputModalities": [
         "text"
       ],
@@ -1437,6 +1769,60 @@
       "reasoning": true
     },
     {
+      "id": "meta/muse-ember",
+      "name": "Muse Ember",
+      "inputModalities": [
+        "text",
+        "image",
+        "file"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "meta/muse-ember-1.1",
+      "name": "Muse Ember 1.1",
+      "inputModalities": [
+        "text",
+        "image",
+        "file"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "meta/muse-ember-1.1:free",
+      "name": "Muse Ember 1.1",
+      "inputModalities": [
+        "text",
+        "image",
+        "file"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
       "id": "xai/grok-4.5",
       "name": "Grok 4.5",
       "inputModalities": [
@@ -1497,6 +1883,83 @@
       ],
       "contextWindow": 524288,
       "maxOutputTokens": 262144,
+      "reasoning": true
+    },
+    {
+      "id": "mistral/mistral-5-flash",
+      "name": "Mistral 5 Flash",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "mistral/mistral-5-nano",
+      "name": "Mistral 5 Nano",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "reasoning": true
+    },
+    {
+      "id": "amazon/ergo-1.0",
+      "name": "Ergo 1.0",
+      "inputModalities": [
+        "text"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindow": 1048576,
+      "maxOutputTokens": 131072,
+      "reasoning": true
+    },
+    {
+      "id": "subquadratic/subq-savant-1.4",
+      "name": "SubQ Savant 1.4",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "contextWindow": 4194304,
+      "reasoning": true
+    },
+    {
+      "id": "subquadratic/subq-savant-1.4:free",
+      "name": "SubQ Savant 1.4",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "contextWindow": 4194304,
       "reasoning": true
     }
   ]

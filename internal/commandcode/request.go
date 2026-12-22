@@ -74,10 +74,12 @@ type cliParams struct {
 	Messages []cliMessage `json:"messages"`
 	Tools    []cliTool    `json:"tools"`
 	// System mirrors the native union: a flat string system stays a JSON
-	// string, while structured input keeps its text-block array form.
+	// string, structured input keeps its text-block array form (with native
+	// {type:"ephemeral"} cache markers), and absent system is omitted just as
+	// JSON.stringify omits undefined in the CLI.
 	// Temperature holds the client's own JSON number token so its digits are
 	// never re-rendered through a float64.
-	System          any             `json:"system"`
+	System          any             `json:"system,omitempty"`
 	MaxTokens       int64           `json:"max_tokens"`
 	Stream          bool            `json:"stream"`
 	Temperature     json.RawMessage `json:"temperature,omitempty"`
@@ -275,25 +277,30 @@ func resolveMaxTokens(raw json.RawMessage, caps Capabilities) (int64, error) {
 // calls, images and tool results still omit the key entirely.
 func textPtr(text string) *string { return &text }
 
-// buildSystem keeps the client's system representation: a JSON string stays a
-// string on the wire and a structured input keeps its text-block array with
-// each block's cache marker and TTL. nil input is modeled as an empty array.
+// buildSystem matches CLI 1.100.1's wire representation: absent/null/empty
+// system is omitted (like JSON.stringify on undefined), a flat string stays a
+// JSON string (including explicit ""), and structured input becomes a text-block
+// array whose cache_control matches toWireSystem's {"type":"ephemeral"} shape
+// (no non-native ttl field).
 func buildSystem(raw json.RawMessage) (any, error) {
-	blocks := []cliBlock{}
 	if len(raw) == 0 || string(raw) == "null" {
-		return blocks, nil
+		return nil, nil
 	}
 	if raw[0] == '"' {
 		var text string
 		if err := json.Unmarshal(raw, &text); err != nil {
 			return nil, invalidRequest("system must be text or text blocks")
 		}
-		return text, nil
+		return &text, nil
 	}
 	var parts []antBlock
 	if err := json.Unmarshal(raw, &parts); err != nil {
 		return nil, invalidRequest("system must be text or text blocks")
 	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	blocks := make([]cliBlock, 0, len(parts))
 	for _, part := range parts {
 		if part.Type != "text" {
 			return nil, unsupported("system block type is not supported")
@@ -303,7 +310,11 @@ func buildSystem(raw json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		block.CacheControl = cc
+		if cc != nil {
+			// Native toWireSystem only emits {"type":"ephemeral"}; the
+			// /v1/generate backend manages TTL internally.
+			block.CacheControl = &cliCacheControl{Type: cc.Type}
+		}
 		blocks = append(blocks, block)
 	}
 	return blocks, nil
@@ -364,15 +375,17 @@ func buildMessages(messages []antMessage, caps Capabilities) ([]cliMessage, erro
 		case "assistant":
 			wire := []cliBlock{}
 			for _, block := range blocks {
-				cacheControl, err := parseCacheControl(block.CacheControl)
-				if err != nil {
+				// Validate client cache_control strictly, but do not forward it
+				// onto message blocks: CLI 1.100.1 toWireMessages never emits
+				// cache_control inside params.messages.
+				if _, err := parseCacheControl(block.CacheControl); err != nil {
 					return nil, err
 				}
 				switch block.Type {
 				case "text":
-					wire = append(wire, cliBlock{Type: "text", Text: textPtr(block.Text), CacheControl: cacheControl})
+					wire = append(wire, cliBlock{Type: "text", Text: textPtr(block.Text)})
 				case "thinking":
-					wire = append(wire, cliBlock{Type: "reasoning", Text: textPtr(block.Thinking), CacheControl: cacheControl})
+					wire = append(wire, cliBlock{Type: "reasoning", Text: textPtr(block.Thinking)})
 				case "redacted_thinking":
 					return nil, unsupported("redacted_thinking cannot be represented")
 				case "tool_use":
@@ -383,7 +396,7 @@ func buildMessages(messages []antMessage, caps Capabilities) ([]cliMessage, erro
 					if len(input) == 0 {
 						input = json.RawMessage(`{}`)
 					}
-					wire = append(wire, cliBlock{Type: "tool-call", ToolCallID: block.ID, ToolName: block.Name, Input: input, CacheControl: cacheControl})
+					wire = append(wire, cliBlock{Type: "tool-call", ToolCallID: block.ID, ToolName: block.Name, Input: input})
 				default:
 					return nil, unsupported("assistant block type is not supported")
 				}
@@ -393,26 +406,23 @@ func buildMessages(messages []antMessage, caps Capabilities) ([]cliMessage, erro
 			userBlocks := []cliBlock{}
 			toolBlocks := []cliBlock{}
 			for _, block := range blocks {
-				cacheControl, err := parseCacheControl(block.CacheControl)
-				if err != nil {
+				if _, err := parseCacheControl(block.CacheControl); err != nil {
 					return nil, err
 				}
 				switch block.Type {
 				case "text":
-					userBlocks = append(userBlocks, cliBlock{Type: "text", Text: textPtr(block.Text), CacheControl: cacheControl})
+					userBlocks = append(userBlocks, cliBlock{Type: "text", Text: textPtr(block.Text)})
 				case "image":
 					img, err := buildImage(block.Source, caps)
 					if err != nil {
 						return nil, err
 					}
-					img.CacheControl = cacheControl
 					userBlocks = append(userBlocks, img)
 				case "tool_result":
 					tool, err := buildToolResult(block, names)
 					if err != nil {
 						return nil, err
 					}
-					tool.CacheControl = cacheControl
 					toolBlocks = append(toolBlocks, tool)
 				default:
 					return nil, unsupported("user block type is not supported")

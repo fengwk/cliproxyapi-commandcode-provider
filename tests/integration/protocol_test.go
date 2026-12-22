@@ -12,7 +12,7 @@ import (
 // inferencePaths are the upstream routes that carry a model request. Catalogue
 // and quota calls are excluded from the "exactly one call" assertions.
 var inferencePaths = map[string]bool{
-	"/alpha/generate":               true,
+	"/v1/generate":                  true,
 	"/provider/v1/chat/completions": true,
 	"/provider/v1/messages":         true,
 	"/provider/v1/responses":        true,
@@ -110,10 +110,10 @@ func assertUpstreamRoute(t *testing.T, mode, family string, client clientProtoco
 		t.Errorf("upstream model = %q, want the native id %q", got, family)
 	}
 	if mode == modeCLI {
-		if call.Path != "/alpha/generate" {
-			t.Errorf("cli mode used %q, want /alpha/generate", call.Path)
+		if call.Path != "/v1/generate" {
+			t.Errorf("cli mode used %q, want /v1/generate", call.Path)
 		}
-		return "/alpha/generate"
+		return "/v1/generate"
 	}
 	declared := declaredEndpoints(family)
 	ok := false
@@ -136,7 +136,7 @@ func upstreamModel(call wireRequest) string {
 	// The CLI generate transport nests the request under "params"; every
 	// provider endpoint carries the model at the document root. Reading only the
 	// root model made every CLI cell look like an empty model.
-	if call.Path == "/alpha/generate" {
+	if call.Path == "/v1/generate" {
 		var decoded struct {
 			Params struct {
 				Model string `json:"model"`

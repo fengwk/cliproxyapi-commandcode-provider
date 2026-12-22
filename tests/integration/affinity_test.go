@@ -23,7 +23,7 @@ func upstreamKeyOf(t *testing.T, call wireRequest) string {
 
 // threadIDOf returns the CLI generate thread identity, or "" for provider calls.
 func threadIDOf(call wireRequest) string {
-	if call.Path != "/alpha/generate" {
+	if call.Path != "/v1/generate" {
 		return ""
 	}
 	var decoded struct {
@@ -33,9 +33,14 @@ func threadIDOf(call wireRequest) string {
 	return decoded.ThreadID
 }
 
+// providerSessionIDOf returns the Provider API CommandCode-Session-Id header.
+func providerSessionIDOf(call wireRequest) string {
+	return headerValue(call, "CommandCode-Session-Id")
+}
+
 // TestSessionAffinityStable proves the same canonical client session resolves to
-// the same upstream credential (no per-request key rotation) and, on the CLI
-// transport, the same derived v4-format thread id.
+// the same upstream credential (no per-request key rotation) and the same
+// derived v4-format session/thread id across both transports.
 func TestSessionAffinityStable(t *testing.T) {
 	for _, mode := range []string{modeCLI, modeProvider} {
 		mode := mode
@@ -60,6 +65,10 @@ func TestSessionAffinityStable(t *testing.T) {
 				if t1, t2 := threadIDOf(calls[0]), threadIDOf(calls[1]); t1 == "" || t1 != t2 {
 					t.Errorf("same session thread ids differ: %q then %q", t1, t2)
 				}
+			} else {
+				if s1, s2 := providerSessionIDOf(calls[0]), providerSessionIDOf(calls[1]); !isUUIDv4(s1) || s1 != s2 {
+					t.Errorf("same provider session ids differ or invalid: %q then %q", s1, s2)
+				}
 			}
 
 			// A different session must not inherit the first session's scope.
@@ -74,9 +83,75 @@ func TestSessionAffinityStable(t *testing.T) {
 				if threadIDOf(otherCalls[0]) == threadIDOf(calls[0]) {
 					t.Errorf("a new session reused the previous thread id")
 				}
+			} else {
+				if got := providerSessionIDOf(otherCalls[0]); !isUUIDv4(got) || got == providerSessionIDOf(calls[0]) {
+					t.Errorf("a new provider session reused or invalidated the session id: %q vs %q", got, providerSessionIDOf(calls[0]))
+				}
 			}
 		})
 	}
+}
+
+// TestProviderOfficialSessionHeaderAndFailover proves a client sending the
+// official CommandCode-Session-Id header gets session affinity and stable
+// derived upstream CommandCode-Session-Id values, and that 429 failover
+// isolates the session id onto the new credential.
+func TestProviderOfficialSessionHeaderAndFailover(t *testing.T) {
+	h := newHarness(t, modeProvider)
+	if status, _ := h.importKeys(t, []string{keyAlpha, keyBeta}, "provider-session-failover"); status != http.StatusOK {
+		t.Fatalf("import keys failed")
+	}
+	sendWithOfficialHeader := func(session string) {
+		t.Helper()
+		body, err := clientChat.request(familyChatResp, session, false)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		headers := map[string]string{
+			"Content-Type":           "application/json",
+			"Authorization":          "Bearer " + clientKey,
+			"CommandCode-Session-Id": session,
+		}
+		status, raw, err := h.rawRequest(http.MethodPost, clientChat.path, body, headers)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		if status != http.StatusOK {
+			t.Fatalf("status = %d body = %s", status, truncate(raw, 300))
+		}
+	}
+
+	session := "official-header-conv-1"
+	h.wire.reset()
+	h.wire.failNext(markerFor(session), http.StatusTooManyRequests, "rate_limit_error")
+	sendWithOfficialHeader(session)
+	calls := inferenceCalls(h.wire.allCalls())
+	if len(calls) != 2 {
+		t.Fatalf("got %d upstream calls, want 2 (initial 429 + failover)", len(calls))
+	}
+	firstKey, secondKey := upstreamKeyOf(t, calls[0]), upstreamKeyOf(t, calls[1])
+	if firstKey == secondKey {
+		t.Fatalf("failover reused the failed credential %q", firstKey)
+	}
+	firstSess, secondSess := providerSessionIDOf(calls[0]), providerSessionIDOf(calls[1])
+	if !isUUIDv4(firstSess) || !isUUIDv4(secondSess) || firstSess == secondSess {
+		t.Fatalf("failover must isolate CommandCode-Session-Id: %q vs %q", firstSess, secondSess)
+	}
+
+	// Follow-up turn stays pinned to the failover credential and its session id.
+	h.wire.reset()
+	sendWithOfficialHeader(session)
+	next := inferenceCalls(h.wire.allCalls())
+	if len(next) != 1 {
+		t.Fatalf("follow-up issued %d calls, want 1", len(next))
+	}
+	if got := upstreamKeyOf(t, next[0]); got != secondKey {
+		t.Errorf("follow-up credential = %q, want %q", got, secondKey)
+	}
+	if got := providerSessionIDOf(next[0]); got != secondSess {
+		t.Errorf("follow-up CommandCode-Session-Id = %q, want %q", got, secondSess)
+	}
+	h.wire.requireClean(t)
 }
 
 // TestFailoverByHostOnPreStreamError proves a pre-stream 429/402 is retried by

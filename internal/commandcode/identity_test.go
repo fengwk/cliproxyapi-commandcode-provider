@@ -209,3 +209,45 @@ func TestDeriveIdentityRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestDeriveSessionIDMatchesIdentityThread(t *testing.T) {
+	identity, err := DeriveIdentity(identityStableVectorKey, "auth-anchor-1", "cpa-session-anchor-1")
+	if err != nil {
+		t.Fatalf("DeriveIdentity: %v", err)
+	}
+	sessionID, err := DeriveSessionID(identityStableVectorKey, "auth-anchor-1", "cpa-session-anchor-1")
+	if err != nil {
+		t.Fatalf("DeriveSessionID: %v", err)
+	}
+	if sessionID != identity.ThreadID {
+		t.Fatalf("DeriveSessionID = %q, want %q", sessionID, identity.ThreadID)
+	}
+	if _, err := DeriveSessionID("", "auth-anchor-1", "cpa-session-anchor-1"); err == nil {
+		t.Fatalf("empty key must fail")
+	}
+	if _, err := DeriveSessionID(identityStableVectorKey, "", "cpa-session-anchor-1"); err == nil {
+		t.Fatalf("empty auth id must fail")
+	}
+	if _, err := DeriveSessionID(identityStableVectorKey, "auth-anchor-1", ""); err == nil {
+		t.Fatalf("empty session must fail")
+	}
+}
+
+func TestNewRandomUUIDv4Shape(t *testing.T) {
+	first, err := NewRandomUUIDv4()
+	if err != nil {
+		t.Fatalf("NewRandomUUIDv4: %v", err)
+	}
+	second, err := NewRandomUUIDv4()
+	if err != nil {
+		t.Fatalf("NewRandomUUIDv4: %v", err)
+	}
+	for _, id := range []string{first, second} {
+		if !isValidUUID(id) || id[14] != '4' || !strings.ContainsRune("89abAB", rune(id[19])) {
+			t.Fatalf("random id %q is not a valid UUIDv4", id)
+		}
+	}
+	if first == second {
+		t.Fatalf("consecutive random UUIDv4 values collided: %q", first)
+	}
+}

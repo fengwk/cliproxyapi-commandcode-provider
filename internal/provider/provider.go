@@ -20,7 +20,7 @@ const PluginName = "CommandCode Provider"
 
 // Version is the plugin release version. It can be overridden at build time via
 // -ldflags "-X github.com/fengwk/cliproxyapi-commandcode-provider/internal/provider.Version=...".
-var Version = "0.4.2"
+var Version = "0.5.0"
 
 // GitHubRepository satisfies the host registration metadata requirement.
 const GitHubRepository = "https://github.com/fengwk/cliproxyapi-commandcode-provider"
@@ -40,17 +40,17 @@ func Metadata() pluginapi.Metadata {
 				Name:        "mode",
 				Type:        pluginapi.ConfigFieldTypeEnum,
 				EnumValues:  []string{string(ModeCLI), string(ModeProvider)},
-				Description: "Legacy default mode for credentials that do not declare one. cli uses /alpha/generate and provider uses /provider/v1. Each auth mode overrides this default; there is no automatic fallback.",
+				Description: "Legacy default mode for credentials that do not declare one. cli uses /v1/generate and provider uses /provider/v1. Each auth mode overrides this default; there is no automatic fallback.",
 			},
 			{
 				Name:        "base-url",
 				Type:        pluginapi.ConfigFieldTypeString,
-				Description: "API base URL (default: https://api.commandcode.ai). A path prefix is preserved and the plugin appends the fixed /alpha and /provider/v1 paths; userinfo, query and fragment are rejected.",
+				Description: "API base URL (default: https://api.commandcode.ai). A path prefix is preserved and the plugin appends the fixed /v1 and /provider/v1 paths; userinfo, query and fragment are rejected.",
 			},
 			{
 				Name:        "zdr",
 				Type:        pluginapi.ConfigFieldTypeBoolean,
-				Description: "Opt in to zero data retention for CLI requests (x-cmd-zdr). Defaults to false and never downgrades silently.",
+				Description: "Opt in to zero data retention (x-cmd-zdr: 1) for CLI and Provider requests. Defaults to false and never downgrades silently.",
 			},
 			{
 				Name:        "models",

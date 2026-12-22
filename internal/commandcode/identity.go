@@ -63,6 +63,25 @@ func DeriveIdentity(apiKey, authID, canonicalSessionID string) (UpstreamIdentity
 	return identity, nil
 }
 
+// DeriveSessionID maps CPA's selected credential and session identity onto a
+// stable, isolated v4-format UUID without workspace metadata. It uses the exact
+// same credential-scoped HMAC-SHA256 derivation as DeriveIdentity's ThreadID so
+// Provider API CommandCode-Session-Id shares the same stability and isolation
+// guarantees across turns, model switches, and credential failover.
+func DeriveSessionID(apiKey, authID, canonicalSessionID string) (string, error) {
+	if !isSafeHeaderValue(apiKey) {
+		return "", invalidRequest("api key contains invalid characters")
+	}
+	if strings.TrimSpace(authID) == "" {
+		return "", invalidRequest("upstream identity requires a non-empty auth id")
+	}
+	if strings.TrimSpace(canonicalSessionID) == "" {
+		return "", invalidRequest("upstream identity requires a non-empty canonical session id")
+	}
+	root := credentialKeyRoot(apiKey)
+	return deriveThread(root, authID, canonicalSessionID), nil
+}
+
 // credentialKeyRoot condenses the credential secret into the scheme's HMAC
 // root key. The raw secret is used in this single call only; every purpose in
 // this package keys off the root value instead of the raw material.

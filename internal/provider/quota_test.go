@@ -162,6 +162,9 @@ func TestQuotaHeadersAreCLIIdentified(t *testing.T) {
 	if headers.Get("x-cli-environment") != "production" {
 		t.Fatalf("the environment must be production: %q", headers.Get("x-cli-environment"))
 	}
+	if headers.Get("x-cli-surface") != "cli" {
+		t.Fatalf("the surface must be cli: %q", headers.Get("x-cli-surface"))
+	}
 	if headers.Get("Authorization") != "Bearer sk-ok" {
 		t.Fatalf("the bearer credential must be sent")
 	}

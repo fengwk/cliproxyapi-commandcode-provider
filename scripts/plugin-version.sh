@@ -10,7 +10,7 @@
 # plugin version are independent contracts.
 set -euo pipefail
 
-default_version="0.4.2"
+default_version="0.5.0"
 
 version="${PLUGIN_VERSION:-}"
 if [[ -z "$version" ]]; then

@@ -288,6 +288,16 @@ func (m *wireServer) route(req *wireRequest) wireResponse {
 		return wireResponse{Status: d.status, ContentType: d.contentType, Encoding: d.encoding, Body: d.body, Streaming: d.streaming}
 	}
 	switch {
+	case req.Method == http.MethodGet && req.Path == "/provider/v1/models" && req.Query == "view=client":
+		body := clientModelsBody()
+		if strings.Contains(strings.ToLower(req.Header.Get("Accept-Encoding")), "br") {
+			var compressed bytes.Buffer
+			w := brotli.NewWriter(&compressed)
+			_, _ = w.Write(body)
+			_ = w.Close()
+			return wireResponse{Status: http.StatusOK, ContentType: "application/json", Encoding: "br", Body: compressed.Bytes()}
+		}
+		return wireResponse{Status: http.StatusOK, ContentType: "application/json", Body: body}
 	case req.Method == http.MethodGet && req.Path == "/provider/v1/models":
 		return wireResponse{Status: http.StatusOK, ContentType: "application/json", Body: providerModelsBody()}
 	case req.Method == http.MethodPost && req.Path == "/provider/v1/chat/completions":
@@ -296,11 +306,11 @@ func (m *wireServer) route(req *wireRequest) wireResponse {
 		return providerResponse(req, providerMessagesNonStream, providerMessagesStream)
 	case req.Method == http.MethodPost && req.Path == "/provider/v1/responses":
 		return providerResponse(req, providerResponsesNonStream, providerResponsesStream)
-	case req.Method == http.MethodPost && req.Path == "/alpha/generate":
+	case req.Method == http.MethodPost && req.Path == "/v1/generate":
 		return wireResponse{Status: http.StatusOK, ContentType: "application/x-ndjson", Body: cliGenerateNDJSON(nativeModelOf(req)), Streaming: true}
-	case req.Method == http.MethodGet && req.Path == "/alpha/billing/credits":
+	case req.Method == http.MethodGet && req.Path == "/v1/billing/credits":
 		return wireResponse{Status: http.StatusOK, ContentType: "application/json", Body: quotaCreditsBody()}
-	case req.Method == http.MethodGet && req.Path == "/alpha/billing/subscriptions":
+	case req.Method == http.MethodGet && req.Path == "/v1/billing/subscriptions":
 		return wireResponse{Status: http.StatusOK, ContentType: "application/json", Body: quotaSubscriptionsBody()}
 	default:
 		return wireResponse{Status: http.StatusNotFound, ContentType: "application/json", Body: []byte(`{"error":{"message":"not found"}}`)}
@@ -390,8 +400,10 @@ func (m *wireServer) requireClean(t *testing.T) {
 func checkWireCall(c wireRequest) []string {
 	var problems []string
 	switch {
-	case c.Path == "/alpha/generate":
+	case c.Path == "/v1/generate":
 		problems = append(problems, checkCLIGenerate(c)...)
+	case c.Method == http.MethodGet && c.Path == "/provider/v1/models" && c.Query == "view=client":
+		problems = append(problems, checkClientCatalogRequest(c)...)
 	case strings.HasPrefix(c.Path, "/provider/v1/chat/completions") ||
 		strings.HasPrefix(c.Path, "/provider/v1/messages") ||
 		strings.HasPrefix(c.Path, "/provider/v1/responses"):
@@ -402,14 +414,18 @@ func checkWireCall(c wireRequest) []string {
 
 func checkCLIGenerate(c wireRequest) []string {
 	var problems []string
-	if !bytes.HasPrefix(c.Raw, []byte("POST /alpha/generate HTTP/1.1\r\n")) || c.Query != "" {
-		problems = append(problems, "generate must use POST /alpha/generate HTTP/1.1 without a query")
+	if !bytes.HasPrefix(c.Raw, []byte("POST /v1/generate HTTP/1.1\r\n")) || c.Query != "" {
+		problems = append(problems, "generate must use POST /v1/generate HTTP/1.1 without a query")
 	}
 	var body struct {
 		ThreadID string `json:"threadId"`
 		Params   struct {
-			Model  string `json:"model"`
-			Stream bool   `json:"stream"`
+			Model    string          `json:"model"`
+			Stream   bool            `json:"stream"`
+			System   json.RawMessage `json:"system"`
+			Messages []struct {
+				Content []map[string]json.RawMessage `json:"content"`
+			} `json:"messages"`
 		} `json:"params"`
 		Config struct {
 			WorkingDir string `json:"workingDir"`
@@ -417,6 +433,23 @@ func checkCLIGenerate(c wireRequest) []string {
 	}
 	if err := json.Unmarshal(c.Body, &body); err != nil {
 		return []string{"generate body is not valid JSON: " + err.Error()}
+	}
+	for _, msg := range body.Params.Messages {
+		for _, block := range msg.Content {
+			if _, hasCC := block["cache_control"]; hasCC {
+				problems = append(problems, "params.messages blocks must not carry cache_control (CLI 1.100.1 toWireMessages omits it)")
+			}
+		}
+	}
+	if len(body.Params.System) > 0 && body.Params.System[0] == '[' {
+		var sysBlocks []map[string]json.RawMessage
+		if err := json.Unmarshal(body.Params.System, &sysBlocks); err == nil {
+			for _, block := range sysBlocks {
+				if rawCC, ok := block["cache_control"]; ok && string(bytes.TrimSpace(rawCC)) != `{"type":"ephemeral"}` {
+					problems = append(problems, fmt.Sprintf("params.system cache_control = %s, want exact {\"type\":\"ephemeral\"}", rawCC))
+				}
+			}
+		}
 	}
 	if strings.Contains(body.Params.Model, providerID+"/") {
 		problems = append(problems, "params.model must be the native id without the public prefix")
@@ -439,14 +472,17 @@ func checkCLIGenerate(c wireRequest) []string {
 	if got := headerValue(c, "x-session-id"); got != body.ThreadID {
 		problems = append(problems, fmt.Sprintf("x-session-id %q must equal body threadId %q", got, body.ThreadID))
 	}
-	if got := headerValue(c, "x-command-code-version"); got != "1.88.5" {
+	if got := headerValue(c, "x-command-code-version"); got != "1.100.1" {
 		problems = append(problems, fmt.Sprintf("x-command-code-version = %q, want the pinned CLI version", got))
 	}
 	if got := headerValue(c, "x-cli-environment"); got != "production" {
 		problems = append(problems, fmt.Sprintf("x-cli-environment = %q, want production", got))
 	}
-	if got := headerValue(c, "x-taste-learning"); got != "false" {
-		problems = append(problems, fmt.Sprintf("x-taste-learning = %q, want false (privacy-preserving difference)", got))
+	if got := headerValue(c, "x-cli-surface"); got != "cli" {
+		problems = append(problems, fmt.Sprintf("x-cli-surface = %q, want cli", got))
+	}
+	if got := headerValue(c, "x-taste-learning"); got != "true" {
+		problems = append(problems, fmt.Sprintf("x-taste-learning = %q, want true (CLI 1.100.1 default)", got))
 	}
 	if got := headerValue(c, "user-agent"); got != "cli" {
 		problems = append(problems, fmt.Sprintf("User-Agent = %q, want cli", got))
@@ -479,7 +515,7 @@ func checkCLIGenerate(c wireRequest) []string {
 
 var cliWorkspacePattern = regexp.MustCompile(`^/home/[a-z]+/proj/[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// The complete 1.88.5 order is case-sensitive and includes host-owned fields.
+// The complete 1.100.1 order is case-sensitive and includes host-owned fields.
 // The intentional host-policy difference is one connection: close, not native
 // keep-alive. TLS/connection reuse cannot be inferred from this HTTP fixture.
 var cliHeaderSequence = []string{
@@ -489,6 +525,7 @@ var cliHeaderSequence = []string{
 	"User-Agent",
 	"x-command-code-version",
 	"x-cli-environment",
+	"x-cli-surface",
 	"x-project-slug",
 	"x-taste-learning",
 	"x-session-id",
@@ -545,6 +582,71 @@ func checkCLIHeaderOrder(c wireRequest) []string {
 	return problems
 }
 
+// cliCatalogHeaderSequence is the exact CLI 1.100.1 HTTPS wire header sequence
+// for GET /provider/v1/models?view=client (plain Node fetch / undici), with a
+// single connection: close matching the host transport policy.
+var cliCatalogHeaderSequence = []string{
+	"host",
+	"connection",
+	"accept",
+	"if-none-match",
+	"accept-language",
+	"sec-fetch-mode",
+	"user-agent",
+	"pragma",
+	"cache-control",
+	"accept-encoding",
+}
+
+func checkClientCatalogRequest(c wireRequest) []string {
+	var problems []string
+	if !bytes.HasPrefix(c.Raw, []byte("GET /provider/v1/models?view=client HTTP/1.1\r\n")) {
+		problems = append(problems, "client catalog must use GET /provider/v1/models?view=client HTTP/1.1")
+	}
+	if len(c.Body) != 0 {
+		problems = append(problems, "client catalog GET must have empty body")
+	}
+	if headerValue(c, "authorization") != "" {
+		problems = append(problems, "client catalog request must be anonymous (no Authorization header)")
+	}
+	for _, name := range cliCatalogHeaderSequence {
+		if len(c.Header.Values(name)) != 1 {
+			problems = append(problems, name+" must occur exactly once on client catalog fetch")
+		}
+	}
+	if !slices.Equal(c.HeaderOrder, cliCatalogHeaderSequence) {
+		problems = append(problems, fmt.Sprintf("client catalog raw header order = %v, want exactly %v", c.HeaderOrder, cliCatalogHeaderSequence))
+	}
+	if got := headerValue(c, "connection"); got != "close" {
+		problems = append(problems, fmt.Sprintf("connection = %q, want close", got))
+	}
+	if got := headerValue(c, "accept"); got != "application/json" {
+		problems = append(problems, fmt.Sprintf("accept = %q, want application/json", got))
+	}
+	if got := headerValue(c, "if-none-match"); len(got) < 3 || !strings.HasPrefix(got, `"`) || !strings.HasSuffix(got, `"`) {
+		problems = append(problems, fmt.Sprintf("if-none-match = %q, want quoted ETag", got))
+	}
+	if got := headerValue(c, "accept-language"); got != "*" {
+		problems = append(problems, fmt.Sprintf("accept-language = %q, want *", got))
+	}
+	if got := headerValue(c, "sec-fetch-mode"); got != "cors" {
+		problems = append(problems, fmt.Sprintf("sec-fetch-mode = %q, want cors", got))
+	}
+	if got := headerValue(c, "user-agent"); got != "node" {
+		problems = append(problems, fmt.Sprintf("user-agent = %q, want node", got))
+	}
+	if got := headerValue(c, "pragma"); got != "no-cache" {
+		problems = append(problems, fmt.Sprintf("pragma = %q, want no-cache", got))
+	}
+	if got := headerValue(c, "cache-control"); got != "no-cache" {
+		problems = append(problems, fmt.Sprintf("cache-control = %q, want no-cache", got))
+	}
+	if got := headerValue(c, "accept-encoding"); got != "br, gzip, deflate" {
+		problems = append(problems, fmt.Sprintf("accept-encoding = %q, want br, gzip, deflate", got))
+	}
+	return problems
+}
+
 func checkProviderRequest(c wireRequest) []string {
 	var problems []string
 	var body struct {
@@ -558,6 +660,12 @@ func checkProviderRequest(c wireRequest) []string {
 	}
 	if _, ok := bearerKey(c); !ok {
 		problems = append(problems, "Authorization Bearer credential is missing")
+	}
+	if got := headerValue(c, "CommandCode-Session-Id"); !isUUIDv4(got) {
+		problems = append(problems, fmt.Sprintf("CommandCode-Session-Id = %q, want a v4-format UUID", got))
+	}
+	if got := headerValue(c, "x-cmd-zdr"); got != "" && got != "1" {
+		problems = append(problems, fmt.Sprintf("x-cmd-zdr = %q, want 1 when present", got))
 	}
 	// The previous provider's session header must never leak into this plugin.
 	if got := headerValue(c, "x-opencode-session"); got != "" {
@@ -667,9 +775,113 @@ func TestBrotliClientProtocols(t *testing.T) {
 				if obs.Text != fixtureText || (stream && !obs.Terminal) {
 					t.Errorf("incomplete decoded response: text=%q terminal=%t", obs.Text, obs.Terminal)
 				}
-				assertUsage(t, obs.Usage, expectedUsage("/alpha/generate", client.kind), "Brotli response")
+				assertUsage(t, obs.Usage, expectedUsage("/v1/generate", client.kind), "Brotli response")
 				h.wire.requireClean(t)
 			})
 		}
 	}
+}
+
+// TestCLIDynamicCatalogFingerprintAndRouting proves through the real CPA host
+// that CLI mode fetches GET /provider/v1/models?view=client with CLI 1.100.1's
+// exact HTTP wire fingerprint (including Brotli decompression and quoted
+// if-none-match), discovers and routes a brand-new live model absent from the
+// embedded snapshot, keeps hidden models unpublished, attaches ephemeral system
+// cache_control for OpenAI Chat, and omits params.system when unset.
+func TestCLIDynamicCatalogFingerprintAndRouting(t *testing.T) {
+	h := newHarness(t, modeCLI)
+	if status, body := h.importKeys(t, []string{keyAlpha}, "cli-dynamic"); status != http.StatusOK {
+		t.Fatalf("import keys status %d body %s", status, truncate(body, 300))
+	}
+	h.waitForCatalog(t, 15*time.Second, cliLiveOnlyModel)
+
+	// Verify the raw GET /provider/v1/models?view=client wire fingerprint.
+	var catalogCalls []wireRequest
+	for _, call := range h.wire.allCalls() {
+		if call.Method == http.MethodGet && call.Path == "/provider/v1/models" && call.Query == "view=client" {
+			catalogCalls = append(catalogCalls, call)
+		}
+	}
+	if len(catalogCalls) == 0 {
+		t.Fatalf("expected at least one GET /provider/v1/models?view=client call")
+	}
+	for _, call := range catalogCalls {
+		if problems := checkClientCatalogRequest(call); len(problems) != 0 {
+			t.Fatalf("client catalog wire violations: %v\nraw:\n%s", problems, call.Raw)
+		}
+	}
+	if got := headerValue(catalogCalls[0], "if-none-match"); got != `"96ad9efbaa085f9589337371cae5a8896413f7ac6643ea453e61a42e3ad4fa38"` {
+		t.Fatalf("initial if-none-match = %q, want embedded CLI 1.100.1 catalogVersion", got)
+	}
+
+	// Hidden models must stay excluded while the live model is published.
+	if catalogContains(t, h, cliOnlyModel) {
+		t.Fatalf("hidden client catalog model %s must not be published by default", cliOnlyModel)
+	}
+
+	// Management settings must report catalogs.cli as live and fresh.
+	status, rawSettings := h.doJSON(t, http.MethodGet, pluginSettingsPath(), nil, managementHeaders())
+	if status != http.StatusOK {
+		t.Fatalf("settings status %d", status)
+	}
+	var settings struct {
+		Catalog struct {
+			Source string `json:"source"`
+			Stale  bool   `json:"stale"`
+			Count  int    `json:"count"`
+		} `json:"catalog"`
+	}
+	if err := json.Unmarshal(rawSettings, &settings); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if settings.Catalog.Source != "live" || settings.Catalog.Stale || settings.Catalog.Count != 6 {
+		t.Fatalf("expected fresh live CLI catalog with 6 visible models, got %+v", settings.Catalog)
+	}
+
+	// Route the live-only model over /v1/generate with and without a system prompt.
+	h.wire.reset()
+	withSysBody, _ := json.Marshal(map[string]any{
+		"model":  publicModel(cliLiveOnlyModel),
+		"stream": false,
+		"messages": []any{
+			map[string]any{"role": "system", "content": "you are concise"},
+			map[string]any{"role": "user", "content": "hi"},
+		},
+	})
+	status, rawResp := h.doJSON(t, http.MethodPost, clientChat.path, withSysBody, clientChat.headers("cli-live-sys"))
+	if status != http.StatusOK {
+		t.Fatalf("live model with system status %d body %s", status, truncate(rawResp, 300))
+	}
+	noSysBody, _ := json.Marshal(map[string]any{
+		"model":  publicModel(cliLiveOnlyModel),
+		"stream": false,
+		"messages": []any{
+			map[string]any{"role": "user", "content": "hi without system"},
+		},
+	})
+	status, rawResp = h.doJSON(t, http.MethodPost, clientChat.path, noSysBody, clientChat.headers("cli-live-nosys"))
+	if status != http.StatusOK {
+		t.Fatalf("live model without system status %d body %s", status, truncate(rawResp, 300))
+	}
+
+	calls := inferenceCalls(h.wire.allCalls())
+	if len(calls) != 2 {
+		t.Fatalf("got %d inference calls, want 2", len(calls))
+	}
+	var p1, p2 struct {
+		Params map[string]json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(calls[0].Body, &p1); err != nil {
+		t.Fatalf("decode call 0: %v", err)
+	}
+	if !bytes.Contains(p1.Params["system"], []byte(`"cache_control":{"type":"ephemeral"}`)) {
+		t.Fatalf("OpenAI Chat system prompt must receive ephemeral cache_control: %s", p1.Params["system"])
+	}
+	if err := json.Unmarshal(calls[1].Body, &p2); err != nil {
+		t.Fatalf("decode call 1: %v", err)
+	}
+	if _, hasSystem := p2.Params["system"]; hasSystem {
+		t.Fatalf("omitted system must not appear in params: %s", p2.Params["system"])
+	}
+	h.wire.requireClean(t)
 }

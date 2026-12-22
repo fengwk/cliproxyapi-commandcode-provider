@@ -78,15 +78,15 @@ func TestQuotaIsolatesMalformedOptionalFields(t *testing.T) {
 
 	t.Run("malformed_grant_keeps_balances_and_windows", func(t *testing.T) {
 		h.wire.reset()
-		h.wire.respondPath("/alpha/billing/credits", `{"credits":{"monthlyCredits":70,"monthlyCreditsGranted":"unknown","purchasedCredits":20,"freeCredits":5},"windowLimits":{"fiveHour":{"used":25,"cap":100,"resetAt":1791729940000},"weekly":{"used":60,"cap":200,"resetAt":1792334740000}}}`)
-		h.wire.respondPath("/alpha/billing/subscriptions", string(quotaSubscriptionsBody()))
+		h.wire.respondPath("/v1/billing/credits", `{"credits":{"monthlyCredits":70,"monthlyCreditsGranted":"unknown","purchasedCredits":20,"freeCredits":5},"windowLimits":{"fiveHour":{"used":25,"cap":100,"resetAt":1791729940000},"weekly":{"used":60,"cap":200,"resetAt":1792334740000}}}`)
+		h.wire.respondPath("/v1/billing/subscriptions", string(quotaSubscriptionsBody()))
 
 		status, body := h.doJSON(t, http.MethodPost, quotaPath(), payload, managementHeaders())
 		if status != http.StatusOK {
 			t.Fatalf("quota status %d body %s", status, truncate(body, 300))
 		}
-		assertSingleGET(t, h, "/alpha/billing/credits")
-		assertSingleGET(t, h, "/alpha/billing/subscriptions")
+		assertSingleGET(t, h, "/v1/billing/credits")
+		assertSingleGET(t, h, "/v1/billing/subscriptions")
 
 		buckets := collectBucketInfo(body)
 		if five := buckets["five-hour"]; five.fraction != 0.75 || five.reset != resetAt(1791729940000) {
@@ -107,8 +107,8 @@ func TestQuotaIsolatesMalformedOptionalFields(t *testing.T) {
 
 	t.Run("malformed_quantity_keeps_past_due_suppressed", func(t *testing.T) {
 		h.wire.reset()
-		h.wire.respondPath("/alpha/billing/credits", `{"credits":{"monthlyCredits":70,"monthlyCreditsGranted":140},"windowLimits":{"fiveHour":{"used":25,"cap":100,"resetAt":1791729940000}}}`)
-		h.wire.respondPath("/alpha/billing/subscriptions", `{"data":{"planId":"individual-goat","status":"past_due","quantity":"3","currentPeriodEnd":"2026-11-13T00:00:00Z"}}`)
+		h.wire.respondPath("/v1/billing/credits", `{"credits":{"monthlyCredits":70,"monthlyCreditsGranted":140},"windowLimits":{"fiveHour":{"used":25,"cap":100,"resetAt":1791729940000}}}`)
+		h.wire.respondPath("/v1/billing/subscriptions", `{"data":{"planId":"individual-goat","status":"past_due","quantity":"3","currentPeriodEnd":"2026-11-13T00:00:00Z"}}`)
 
 		status, body := h.doJSON(t, http.MethodPost, quotaPath(), payload, managementHeaders())
 		if status != http.StatusOK {
@@ -140,8 +140,8 @@ func TestQuotaIsolatesMalformedOptionalFields(t *testing.T) {
 			state := state
 			t.Run(state.name, func(t *testing.T) {
 				h.wire.reset()
-				h.wire.respondPath("/alpha/billing/credits", credits)
-				h.wire.respondPath("/alpha/billing/subscriptions", `{"data":{"planId":"individual-goat","status":"active","currentPeriodEnd":"2026-11-13T00:00:00Z"`+state.extra+`}}`)
+				h.wire.respondPath("/v1/billing/credits", credits)
+				h.wire.respondPath("/v1/billing/subscriptions", `{"data":{"planId":"individual-goat","status":"active","currentPeriodEnd":"2026-11-13T00:00:00Z"`+state.extra+`}}`)
 
 				status, body := h.doJSON(t, http.MethodPost, quotaPath(), payload, managementHeaders())
 				if status != http.StatusOK {
@@ -168,14 +168,14 @@ func TestQuotaIsolatesMalformedOptionalFields(t *testing.T) {
 
 	t.Run("invalid_balance_still_fails_fast", func(t *testing.T) {
 		h.wire.reset()
-		h.wire.respondPath("/alpha/billing/credits", `{"credits":{"monthlyCredits":-1}}`)
-		h.wire.respondPath("/alpha/billing/subscriptions", string(quotaSubscriptionsBody()))
+		h.wire.respondPath("/v1/billing/credits", `{"credits":{"monthlyCredits":-1}}`)
+		h.wire.respondPath("/v1/billing/subscriptions", string(quotaSubscriptionsBody()))
 
 		status, body := h.doJSON(t, http.MethodPost, quotaPath(), payload, managementHeaders())
 		if status != http.StatusBadGateway {
 			t.Errorf("an invalid core balance must fail as 502: status %d body %s", status, truncate(body, 300))
 		}
-		if len(h.wire.callsForPath("/alpha/billing/subscriptions")) != 0 {
+		if len(h.wire.callsForPath("/v1/billing/subscriptions")) != 0 {
 			t.Errorf("an invalid balance must skip the subscription probe")
 		}
 	})

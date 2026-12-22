@@ -19,6 +19,7 @@ const maxQuotaErrorBody = 64 << 10
 var quotaErrorIdentifiers = map[string]struct{}{
 	"insufficient_quota":         {},
 	"insufficient_credits":       {},
+	"premium_credits_exhausted":  {},
 	"quota_exceeded":             {},
 	"credit_limit_exceeded":      {},
 	"billing_hard_limit_reached": {},

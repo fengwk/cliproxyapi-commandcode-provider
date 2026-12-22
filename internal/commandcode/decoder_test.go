@@ -439,6 +439,70 @@ func TestDecoderRejectsScalarToolInput(t *testing.T) {
 	assertCode(t, err, CodeUnsupported)
 }
 
+func TestDecodeResponseBody(t *testing.T) {
+	plain := []byte(`{"schemaVersion":1,"catalogVersion":"v1","data":[{"id":"m1"}]}`)
+
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
+	_, _ = gz.Write(plain)
+	_ = gz.Close()
+
+	var zlBuf bytes.Buffer
+	zl := zlib.NewWriter(&zlBuf)
+	_, _ = zl.Write(plain)
+	_ = zl.Close()
+
+	var flBuf bytes.Buffer
+	fl, _ := flate.NewWriter(&flBuf, flate.DefaultCompression)
+	_, _ = fl.Write(plain)
+	_ = fl.Close()
+
+	var brBuf bytes.Buffer
+	br := brotli.NewWriter(&brBuf)
+	_, _ = br.Write(plain)
+	_ = br.Close()
+
+	for name, tc := range map[string]struct {
+		body     []byte
+		encoding string
+	}{
+		"identity": {plain, ""},
+		"gzip":     {gzBuf.Bytes(), "gzip"},
+		"zlib":     {zlBuf.Bytes(), "deflate"},
+		"flate":    {flBuf.Bytes(), "deflate"},
+		"brotli":   {brBuf.Bytes(), "br"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := DecodeResponseBody(tc.body, tc.encoding, 1024)
+			if err != nil {
+				t.Fatalf("DecodeResponseBody(%s): %v", name, err)
+			}
+			if !bytes.Equal(got, plain) {
+				t.Fatalf("decoded = %q, want %q", got, plain)
+			}
+		})
+	}
+
+	// Corrupt brotli fails closed.
+	if _, err := DecodeResponseBody([]byte{0xff, 0x00, 0xfe, 0xab}, "br", 1024); err == nil {
+		t.Fatalf("corrupt brotli must fail")
+	}
+	// Oversized decoded payload fails closed for both identity and compressed bodies.
+	if _, err := DecodeResponseBody(plain, "", 10); err == nil {
+		t.Fatalf("oversized identity body must fail")
+	}
+	if _, err := DecodeResponseBody(brBuf.Bytes(), "br", 10); err == nil {
+		t.Fatalf("oversized brotli body must fail")
+	}
+	// Stacked or unknown encodings fail closed.
+	if _, err := DecodeResponseBody(plain, "gzip, br", 1024); err == nil {
+		t.Fatalf("stacked encoding must fail")
+	}
+	if _, err := DecodeResponseBody(plain, "zstd", 1024); err == nil {
+		t.Fatalf("unknown encoding must fail")
+	}
+}
+
 type oneByteReader struct {
 	data []byte
 	pos  int

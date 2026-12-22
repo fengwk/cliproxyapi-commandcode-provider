@@ -10,32 +10,38 @@ import (
 	"time"
 )
 
-// TestZDRIsNotDowngraded proves a ZDR opt-in is sent as x-cmd-zdr: 1 and a 422
-// cmd_zdr_no_providers is surfaced verbatim without dropping ZDR and retrying.
+// TestZDRIsNotDowngraded proves a ZDR opt-in is sent as x-cmd-zdr: 1 on both
+// CLI and Provider transports and a 422 cmd_zdr_no_providers is surfaced
+// verbatim without dropping ZDR and retrying.
 func TestZDRIsNotDowngraded(t *testing.T) {
-	h := newHarnessZDR(t, modeCLI, true)
-	if status, _ := h.importKeys(t, []string{keyAlpha}, "zdr"); status != http.StatusOK {
-		t.Fatalf("import keys failed")
-	}
-	session := "zdr-422"
-	h.wire.reset()
-	h.wire.failNext(markerFor(session), http.StatusUnprocessableEntity, "cmd_zdr_no_providers")
+	for _, mode := range []string{modeCLI, modeProvider} {
+		mode := mode
+		t.Run("mode="+mode, func(t *testing.T) {
+			h := newHarnessZDR(t, mode, true)
+			if status, _ := h.importKeys(t, []string{keyAlpha}, "zdr-"+mode); status != http.StatusOK {
+				t.Fatalf("import keys failed")
+			}
+			session := "zdr-422-" + mode
+			h.wire.reset()
+			h.wire.failNext(markerFor(session), http.StatusUnprocessableEntity, "cmd_zdr_no_providers")
 
-	body, err := clientChat.request(familyChatResp, session, false)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	status, raw, err := h.rawRequest(http.MethodPost, clientChat.path, body, clientChat.headers(session))
-	if err == nil && status == http.StatusOK {
-		t.Errorf("client saw a success while the upstream returned a ZDR 422: %s", truncate(raw, 200))
-	}
+			body, err := clientChat.request(familyChatResp, session, false)
+			if err != nil {
+				t.Fatalf("build request: %v", err)
+			}
+			status, raw, err := h.rawRequest(http.MethodPost, clientChat.path, body, clientChat.headers(session))
+			if err == nil && status == http.StatusOK {
+				t.Errorf("client saw a success while the upstream returned a ZDR 422: %s", truncate(raw, 200))
+			}
 
-	calls := inferenceCalls(h.wire.allCalls())
-	if len(calls) != 1 {
-		t.Fatalf("got %d upstream calls, want exactly 1 (never retry without ZDR)", len(calls))
-	}
-	if got := headerValue(calls[0], "x-cmd-zdr"); got != "1" {
-		t.Errorf("x-cmd-zdr = %q, want the opt-in marker 1", got)
+			calls := inferenceCalls(h.wire.allCalls())
+			if len(calls) != 1 {
+				t.Fatalf("got %d upstream calls, want exactly 1 (never retry without ZDR)", len(calls))
+			}
+			if got := headerValue(calls[0], "x-cmd-zdr"); got != "1" {
+				t.Errorf("x-cmd-zdr = %q, want the opt-in marker 1", got)
+			}
+		})
 	}
 }
 

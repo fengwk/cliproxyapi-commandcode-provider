@@ -26,14 +26,15 @@ const (
 )
 
 // DefaultBaseURL is the CommandCode API authority. It carries no endpoint path:
-// the plugin appends the fixed /alpha or /provider/v1 paths itself.
+// the plugin appends the fixed /v1 or /provider/v1 paths itself.
 const DefaultBaseURL = "https://api.commandcode.ai"
 
 // Fixed upstream paths joined to the configured authority.
 const (
-	endpointGenerate          = "/alpha/generate"
-	endpointCredits           = "/alpha/billing/credits"
-	endpointSubscriptions     = "/alpha/billing/subscriptions"
+	endpointGenerate          = "/v1/generate"
+	endpointCredits           = "/v1/billing/credits"
+	endpointSubscriptions     = "/v1/billing/subscriptions"
+	endpointClientModels      = "/provider/v1/models?view=client"
 	endpointProviderModels    = "/provider/v1/models"
 	endpointProviderChat      = "/provider/v1/chat/completions"
 	endpointProviderMessages  = "/provider/v1/messages"
@@ -46,7 +47,7 @@ const (
 type Mode string
 
 const (
-	// ModeCLI uses the CommandCode CLI /alpha/generate NDJSON wire.
+	// ModeCLI uses the CommandCode CLI /v1/generate NDJSON wire.
 	ModeCLI Mode = "cli"
 	// ModeProvider uses the public /provider/v1 endpoints.
 	ModeProvider Mode = "provider"

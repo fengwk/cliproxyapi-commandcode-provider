@@ -363,7 +363,7 @@ func expectedUsage(route, clientKind string) usageView {
 }
 
 func routeCarriesCacheWrite(route string) bool {
-	return route == "/alpha/generate" || route == "/provider/v1/messages"
+	return route == "/v1/generate" || route == "/provider/v1/messages"
 }
 
 func routeCarriesReasoning(route string) bool {

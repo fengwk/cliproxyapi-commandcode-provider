@@ -12,7 +12,7 @@ import (
 )
 
 // commandCodeHeaderProfile is the exact wire header order and casing measured
-// for CLI 1.88.5 over HTTPS. "host" and "content-length" are listed so the
+// for CLI 1.100.1 over HTTPS. "host" and "content-length" are listed so the
 // profile pins their position and lowercase casing while the host transport
 // keeps owning their values; every other name is a real plugged-in header. The
 // opt-in "x-cmd-zdr" must stay in the list: otherwise a ZDR request would push
@@ -24,6 +24,7 @@ var commandCodeHeaderProfile = []string{
 	"User-Agent",
 	"x-command-code-version",
 	"x-cli-environment",
+	"x-cli-surface",
 	"x-project-slug",
 	"x-taste-learning",
 	"x-session-id",
@@ -40,8 +41,10 @@ var commandCodeHeaderProfile = []string{
 // RequestHeaders builds the generate request headers and the matching wire
 // profile from the shared thread/workspace identity. Content-Type carries the
 // duplicated value observed on the wire ("application/json, application/json");
-// taste learning is always off and ZDR is opt-in. Accept-Encoding is the HTTPS
-// baseline "br, gzip, deflate", which NewDecoder can fully decode back.
+// x-cli-surface is "cli" and x-taste-learning is "true" to match the default
+// CLI 1.100.1 HTTPS wire (while body.taste remains null and ZDR stays opt-in).
+// Accept-Encoding is the HTTPS baseline "br, gzip, deflate", which NewDecoder
+// can fully decode back.
 // Connection is an explicit single "close": the host transport disables
 // keep-alives, so a real close token keeps the single header consistent with
 // how the transport behaves instead of allowing a contradictory second line.
@@ -61,8 +64,9 @@ func RequestHeaders(key string, identity UpstreamIdentity, zdr bool) (http.Heade
 	header.Set("User-Agent", "cli")
 	header.Set("x-command-code-version", catalogdata.CLIVersion)
 	header.Set("x-cli-environment", "production")
+	header.Set("x-cli-surface", "cli")
 	header.Set("x-project-slug", identity.ProjectSlug)
-	header.Set("x-taste-learning", "false")
+	header.Set("x-taste-learning", "true")
 	header.Set("x-session-id", identity.ThreadID)
 	header.Set("Authorization", "Bearer "+key)
 	if zdr {
@@ -84,6 +88,65 @@ func RequestHeaders(key string, identity UpstreamIdentity, zdr bool) (http.Heade
 		HeaderProfile:          append([]string(nil), commandCodeHeaderProfile...),
 	}
 	return header, profile, nil
+}
+
+// commandCodeClientCatalogHeaderProfile is the exact wire header order and
+// casing measured for CLI 1.100.1 GET /provider/v1/models?view=client over
+// HTTPS. The CLI calls plain Node fetch with accept + if-none-match, so undici
+// emits lowercase header names, user-agent: node, pragma/cache-control:
+// no-cache, and accept-encoding: br, gzip, deflate.
+var commandCodeClientCatalogHeaderProfile = []string{
+	"host",
+	"connection",
+	"accept",
+	"if-none-match",
+	"accept-language",
+	"sec-fetch-mode",
+	"user-agent",
+	"pragma",
+	"cache-control",
+	"accept-encoding",
+}
+
+// ClientCatalogHeaders builds the anonymous GET /provider/v1/models?view=client
+// headers and wire profile matching CLI 1.100.1's remote catalog fetcher.
+// catalogVersion, when non-empty, is sent as a quoted ETag in if-none-match
+// alongside undici's no-cache directives; connection is a single close to stay
+// consistent with the host transport. No credentials are ever included.
+func ClientCatalogHeaders(catalogVersion string) (http.Header, *pluginapi.HTTPWireProfile) {
+	header := http.Header{}
+	header.Set("connection", "close")
+	header.Set("accept", "application/json")
+	if isSafeETagToken(catalogVersion) {
+		header.Set("if-none-match", `"`+catalogVersion+`"`)
+	}
+	header.Set("accept-language", "*")
+	header.Set("sec-fetch-mode", "cors")
+	header.Set("user-agent", "node")
+	if isSafeETagToken(catalogVersion) {
+		header.Set("pragma", "no-cache")
+		header.Set("cache-control", "no-cache")
+	}
+	header.Set("accept-encoding", "br, gzip, deflate")
+
+	profile := &pluginapi.HTTPWireProfile{
+		HTTP1Only:              true,
+		DisableAutoCompression: true,
+		HeaderProfile:          append([]string(nil), commandCodeClientCatalogHeaderProfile...),
+	}
+	return header, profile
+}
+
+func isSafeETagToken(value string) bool {
+	if !isSafeHeaderValue(value) {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] == '"' || value[i] == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 // newTraceparent returns a W3C traceparent with a fresh random trace/span id.

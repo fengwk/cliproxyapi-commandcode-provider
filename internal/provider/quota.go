@@ -77,7 +77,7 @@ type creditsShape struct {
 	} `json:"windowLimits"`
 }
 
-// subscriptionsShape is the /alpha/billing/subscriptions payload. The optional
+// subscriptionsShape is the /v1/billing/subscriptions payload. The optional
 // quantity/cancelAt/pendingPhase fields are kept raw so a wrong type in any of
 // them cannot fail the decode of the core plan/status/period fields.
 type subscriptionsShape struct {
@@ -161,9 +161,9 @@ func (m *Manager) fetchQuota(req rpcQuotaRequest) (pluginapi.QuotaFetchResponse,
 }
 
 // quotaHeaders builds the fixed upstream header set for the account probes. It
-// presents as the reviewed CLI (User-Agent "cli" plus the bound CLI version and
-// production environment) and forwards no session, project, prompt or client
-// header — none of which the account reads need or may invent.
+// presents as the reviewed CLI (User-Agent "cli" plus the bound CLI version,
+// production environment, and cli surface) and forwards no session, project,
+// prompt or client header — none of which the account reads need or may invent.
 func quotaHeaders(key string) http.Header {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+key)
@@ -171,6 +171,7 @@ func quotaHeaders(key string) http.Header {
 	headers.Set("User-Agent", "cli")
 	headers.Set("x-command-code-version", catalogdata.CLIVersion)
 	headers.Set("x-cli-environment", "production")
+	headers.Set("x-cli-surface", "cli")
 	return headers
 }
 

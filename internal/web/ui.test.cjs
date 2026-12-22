@@ -1078,20 +1078,20 @@ test("settings renders mode, CLI version, and stale catalog warning", async () =
       status: 200,
       body: {
         mode: "cli",
-        cli_version: "1.88.5",
+        cli_version: "1.100.1",
         base_url: "https://api.commandcode.com",
         zdr: true,
-        catalog: { count: 95, source: "cli-snapshot", stale: true },
+        catalog: { count: 114, source: "cli-snapshot", stale: true },
         "manual-models": [{ id: "custom-claude", protocol: "claude" }]
       }
     }
   });
 
   assert.equal(get("setting-mode").textContent, "CLI 模式（默认）");
-  assert.equal(get("setting-cli-version").textContent, "1.88.5");
+  assert.equal(get("setting-cli-version").textContent, "1.100.1");
   assert.equal(get("setting-base-url").textContent, "https://api.commandcode.com");
   assert.equal(get("setting-zdr").textContent, "已开启");
-  assert.match(get("setting-catalog").textContent, /95 个模型/);
+  assert.match(get("setting-catalog").textContent, /114 个模型/);
   assert.equal(get("setting-stale").hidden, false);
 });
 

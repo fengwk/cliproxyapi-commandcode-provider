@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ const maxMessageLength = 200
 // prepareCLI projects and validates the client request, converts it to the
 // Anthropic input the CLI expects, and builds the immutable generate request and
 // its wire profile.
-func (p *plan) prepareCLI(req rpcExecutorRequest) error {
+func (p *plan) prepareCLI(req rpcExecutorRequest, sessionNow func(string, time.Time) time.Time) error {
 	if !strings.HasPrefix(req.Model, modelPrefix) {
 		p.public = modelPrefix + p.native
 	} else {
@@ -80,10 +81,14 @@ func (p *plan) prepareCLI(req rpcExecutorRequest) error {
 		return errTranslate
 	}
 	anthropic = restoreCLIControls(p.clientReq, anthropic, clientBody)
+	now := time.Now().UTC()
+	if sessionNow != nil {
+		now = sessionNow(identity.ThreadID, now)
+	}
 	body, errBuild := commandcode.BuildRequest(anthropic, commandcode.RequestOptions{
 		Model:           p.native,
 		Identity:        identity,
-		Now:             time.Now().UTC(),
+		Now:             now,
 		Capabilities:    caps,
 		ReasoningEffort: effort,
 	})
@@ -166,7 +171,7 @@ func restoreCLIControls(client translator.Format, anthropic, original []byte) []
 	req := gjson.ParseBytes(original)
 	out := anthropic
 	if v := req.Get("temperature"); v.Exists() && v.Type == gjson.Number {
-		if updated, err := sjson.SetBytes(out, "temperature", v.Float()); err == nil {
+		if updated, err := sjson.SetRawBytes(out, "temperature", []byte(v.Raw)); err == nil {
 			out = updated
 		}
 	}
@@ -190,7 +195,63 @@ func restoreCLIControls(client translator.Format, anthropic, original []byte) []
 	} else if updated, err := sjson.DeleteBytes(out, "max_tokens"); err == nil {
 		out = updated
 	}
+	if client != translator.FormatClaude {
+		out = attachTranslatedSystemCache(out)
+	}
 	return out
+}
+
+// attachTranslatedSystemCache adds a single native {"type":"ephemeral"}
+// cache_control breakpoint to the last non-empty system text block produced by
+// OpenAI Chat / Responses → Anthropic translation. Anthropic prompt caching is
+// prefix-based and allows at most 4 breakpoints total, so marking only the
+// final non-empty system block covers the entire system prompt without risking
+// 400 errors when clients emit 5+ system/developer messages.
+func attachTranslatedSystemCache(anthropic []byte) []byte {
+	sys := gjson.GetBytes(anthropic, "system")
+	if !sys.Exists() {
+		return anthropic
+	}
+	if sys.Type == gjson.String {
+		if strings.TrimSpace(sys.String()) == "" {
+			return anthropic
+		}
+		block, err := json.Marshal([]map[string]any{{
+			"type":          "text",
+			"text":          sys.String(),
+			"cache_control": map[string]string{"type": "ephemeral"},
+		}})
+		if err != nil {
+			return anthropic
+		}
+		if updated, err := sjson.SetRawBytes(anthropic, "system", block); err == nil {
+			return updated
+		}
+		return anthropic
+	}
+	if !sys.IsArray() {
+		return anthropic
+	}
+	blocks := sys.Array()
+	if len(blocks) == 0 {
+		return anthropic
+	}
+	for _, block := range blocks {
+		if block.Get("cache_control").Exists() {
+			return anthropic
+		}
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if blocks[i].Get("type").String() != "text" || strings.TrimSpace(blocks[i].Get("text").String()) == "" {
+			continue
+		}
+		path := "system." + strconv.Itoa(i) + ".cache_control"
+		if updated, err := sjson.SetRawBytes(anthropic, path, []byte(`{"type":"ephemeral"}`)); err == nil {
+			return updated
+		}
+		return anthropic
+	}
+	return anthropic
 }
 
 // localError maps a codec/build failure to a sanitized provider error, keeping a

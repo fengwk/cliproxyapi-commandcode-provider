@@ -41,6 +41,20 @@ func TestUpstreamErrorWithBodyMapsOnlyConfirmedQuotaExhaustion(t *testing.T) {
 			wantCode:   "upstream_quota_exhausted",
 		},
 		{
+			name:       "premium credits exhausted code",
+			status:     http.StatusBadRequest,
+			body:       `{"error":{"code":"premium_credits_exhausted","message":"Monthly premium allowance used"}}`,
+			wantStatus: http.StatusPaymentRequired,
+			wantCode:   "upstream_quota_exhausted",
+		},
+		{
+			name:       "session_id_required stays 400",
+			status:     http.StatusBadRequest,
+			body:       `{"error":{"code":"session_id_required","type":"invalid_request_error","message":"Send CommandCode-Session-Id"}}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "upstream_error",
+		},
+		{
 			name:       "plain text",
 			status:     http.StatusBadRequest,
 			body:       `insufficient credits`,

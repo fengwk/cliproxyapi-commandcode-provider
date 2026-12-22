@@ -118,8 +118,8 @@ func TestSettingsReflectModeAndSchema(t *testing.T) {
 			if settings.Mode != mode {
 				t.Errorf("mode = %q, want %q", settings.Mode, mode)
 			}
-			if settings.CLIVersion != "1.88.5" {
-				t.Errorf("cli_version = %q, want the pinned 1.88.5", settings.CLIVersion)
+			if settings.CLIVersion != "1.100.1" {
+				t.Errorf("cli_version = %q, want the pinned 1.100.1", settings.CLIVersion)
 			}
 			if settings.ZDR {
 				t.Errorf("zdr = true, want false by default")
@@ -192,7 +192,7 @@ func TestQuotaIsReadOnlyAndScoped(t *testing.T) {
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
 		t.Errorf("unauthenticated quota status = %d, want 401/403", status)
 	}
-	if len(h.wire.callsForPath("/alpha/billing/credits")) != 0 {
+	if len(h.wire.callsForPath("/v1/billing/credits")) != 0 {
 		t.Errorf("unauthenticated quota reached the upstream")
 	}
 
@@ -202,7 +202,7 @@ func TestQuotaIsReadOnlyAndScoped(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("quota status %d body %s", status, truncate(body, 300))
 	}
-	creditsCalls := h.wire.callsForPath("/alpha/billing/credits")
+	creditsCalls := h.wire.callsForPath("/v1/billing/credits")
 	if len(creditsCalls) == 0 {
 		t.Errorf("quota did not fetch upstream credits")
 	} else {
@@ -234,7 +234,7 @@ func TestQuotaIsReadOnlyAndScoped(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Errorf("unknown auth_index status = %d, want 404", status)
 	}
-	if len(h.wire.callsForPath("/alpha/billing/credits")) != 0 {
+	if len(h.wire.callsForPath("/v1/billing/credits")) != 0 {
 		t.Errorf("unknown auth_index still probed the upstream")
 	}
 }

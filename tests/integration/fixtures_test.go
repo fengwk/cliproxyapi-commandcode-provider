@@ -24,9 +24,98 @@ import (
 const providerOnlyModel = "synthetic/provider-only-chat"
 
 // cliOnlyModel is a reviewed CLI catalog id that the embedded public snapshot
-// does not publish. It becomes executable only through an explicit manual entry
-// and has neither a provider protocol nor a catalog endpoint.
+// does not publish (and view=client marks hidden: true). It becomes executable
+// only through an explicit manual entry and has neither a provider protocol nor
+// a catalog endpoint.
 const cliOnlyModel = "minimax/minimax-m3-free"
+
+// cliLiveOnlyModel exists only in the live GET /provider/v1/models?view=client
+// catalog. It is absent from embedded cli.json and from /provider/v1/models,
+// proving dynamic CLI discovery end to end.
+const cliLiveOnlyModel = "synthetic/cli-live-only"
+
+// clientModelsBody is the anonymous GET /provider/v1/models?view=client payload
+// matching CLI 1.100.1's remote model catalog schema. It deliberately omits
+// providerOnlyModel and marks cliOnlyModel hidden so auth-mode exclusivity and
+// hidden filtering are exercised through the real host.
+func clientModelsBody() []byte {
+	type model struct {
+		ID               string   `json:"id"`
+		Name             string   `json:"name"`
+		Object           string   `json:"object"`
+		OwnedBy          string   `json:"owned_by"`
+		ContextLength    int64    `json:"context_length"`
+		MaxOutputTokens  *int64   `json:"maxOutputTokens"`
+		InputModalities  []string `json:"inputModalities"`
+		ReasoningEfforts []string `json:"reasoningEfforts"`
+		Hidden           bool     `json:"hidden,omitempty"`
+		Aliases          []string `json:"aliases"`
+		BehaviorProfile  string   `json:"behaviorProfile"`
+		ZDR              bool     `json:"zdr"`
+	}
+	int64Ptr := func(v int64) *int64 { return &v }
+	body, err := json.Marshal(map[string]any{
+		"object":              "list",
+		"schemaVersion":       1,
+		"catalogVersion":      "mock-client-catalog-v1",
+		"refreshAfterSeconds": 300,
+		"roles": map[string]any{
+			"default":     familyClaude,
+			"features":    map[string]string{},
+			"zdrFeatures": map[string]string{},
+		},
+		"data": []model{
+			{
+				ID: familyClaude, Name: "Claude Sonnet 5.5", Object: "model", OwnedBy: "anthropic",
+				ContextLength: 1000000, InputModalities: []string{"text", "image"},
+				ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
+				Aliases:          []string{}, BehaviorProfile: "claude",
+			},
+			{
+				ID: familyChatResp, Name: "DeepSeek V4.1 Flash", Object: "model", OwnedBy: "deepseek",
+				ContextLength: 1000000, InputModalities: []string{"text", "image"},
+				ReasoningEfforts: []string{"off", "low", "high", "max"},
+				Aliases:          []string{}, BehaviorProfile: "deepseek",
+			},
+			{
+				ID: familyChatOnly, Name: "Gemini 3.7 Flash", Object: "model", OwnedBy: "google",
+				ContextLength: 1048576, InputModalities: []string{"text", "image"},
+				ReasoningEfforts: []string{"low", "medium", "high"},
+				Aliases:          []string{}, BehaviorProfile: "gemini",
+			},
+			{
+				ID: familyEffort, Name: "GPT-5.6 Luna", Object: "model", OwnedBy: "openai",
+				ContextLength: 1050000, InputModalities: []string{"text", "image"},
+				ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
+				Aliases:          []string{}, BehaviorProfile: "openai",
+			},
+			{
+				ID: "z-ai/glm-5.3-flash", Name: "GLM-5.3 Flash", Object: "model", OwnedBy: "z-ai",
+				ContextLength: 1048576, MaxOutputTokens: int64Ptr(131072),
+				InputModalities:  []string{"text", "image"},
+				ReasoningEfforts: []string{"low", "high", "max"},
+				Aliases:          []string{}, BehaviorProfile: "glm",
+			},
+			{
+				ID: cliLiveOnlyModel, Name: "CLI Live Only", Object: "model", OwnedBy: "command-code",
+				ContextLength: 200000, MaxOutputTokens: int64Ptr(32768),
+				InputModalities:  []string{"text", "image"},
+				ReasoningEfforts: []string{"low", "high"},
+				Aliases:          []string{}, BehaviorProfile: "default",
+			},
+			{
+				ID: cliOnlyModel, Name: "MiniMax M3 (Free)", Object: "model", OwnedBy: "minimax",
+				ContextLength: 1000000, InputModalities: []string{"text", "image"},
+				ReasoningEfforts: []string{"low", "medium", "high"},
+				Hidden:           true, Aliases: []string{}, BehaviorProfile: "minimax",
+			},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
 
 // providerModelsBody is the anonymous public catalogue the provider mode reads.
 // Each family declares the endpoints it really supports. The synthetic
@@ -121,7 +210,7 @@ func providerResponsesStream(native string) []byte {
 	return []byte(b.String())
 }
 
-// cliGenerateNDJSON is the /alpha/generate NDJSON turn. The finish event carries
+// cliGenerateNDJSON is the /v1/generate NDJSON turn. The finish event carries
 // the fully partitioned authoritative usage (all five buckets).
 func cliGenerateNDJSON(native string) []byte {
 	lines := []string{

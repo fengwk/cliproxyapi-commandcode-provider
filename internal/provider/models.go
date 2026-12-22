@@ -11,6 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 
 	"github.com/fengwk/cliproxyapi-commandcode-provider/internal/catalogdata"
+	"github.com/fengwk/cliproxyapi-commandcode-provider/internal/commandcode"
 )
 
 // cliModel is one reviewed CLI catalog entry. Every capability field is
@@ -43,6 +44,27 @@ type publicCatalog struct {
 
 type cliCatalog struct {
 	Models []cliModel `json:"models"`
+}
+
+// clientModel is one GET /provider/v1/models?view=client entry matching CLI
+// 1.100.1's remote model catalog schema.
+type clientModel struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	ContextLength    int64    `json:"context_length"`
+	MaxOutputTokens  *int64   `json:"maxOutputTokens"`
+	InputModalities  []string `json:"inputModalities"`
+	ReasoningEfforts []string `json:"reasoningEfforts"`
+	Hidden           bool     `json:"hidden"`
+	Aliases          []string `json:"aliases"`
+	BehaviorProfile  string   `json:"behaviorProfile"`
+}
+
+type clientCatalogPayload struct {
+	SchemaVersion       int            `json:"schemaVersion"`
+	CatalogVersion      string         `json:"catalogVersion"`
+	RefreshAfterSeconds int64          `json:"refreshAfterSeconds"`
+	Data                *[]clientModel `json:"data"`
 }
 
 // catalogIndex is the parsed, reviewed compatibility snapshot embedded at build
@@ -145,6 +167,49 @@ func factsFromCLI(model cliModel) modelFacts {
 		facts.reasoning = *model.Reasoning
 	}
 	return facts
+}
+
+// factsFromClientModel builds facts from a live GET /provider/v1/models?view=client
+// entry, supplementing known embedded reasoning/created metadata when the remote
+// client view omits them.
+func factsFromClientModel(model clientModel, index catalogIndex) modelFacts {
+	native := nativeModelID(model.ID)
+	facts := modelFacts{
+		native:        native,
+		name:          model.Name,
+		contextWindow: model.ContextLength,
+		modalities:    model.InputModalities,
+		efforts:       model.ReasoningEfforts,
+	}
+	if model.MaxOutputTokens != nil && *model.MaxOutputTokens > 0 {
+		facts.maxOutput = *model.MaxOutputTokens
+	}
+	if len(facts.efforts) > 0 {
+		facts.reasoningSeen = true
+		facts.reasoning = true
+	} else if cli, ok := index.cli[native]; ok && cli.Reasoning != nil {
+		facts.reasoningSeen = true
+		facts.reasoning = *cli.Reasoning
+	}
+	if pub, ok := index.public[native]; ok && pub.Created > 0 {
+		facts.created = pub.Created
+	}
+	return facts
+}
+
+// clientModelChatEligible reports whether a live view=client entry can serve
+// CLI text/image requests. Models without declared modalities stay eligible;
+// models declaring only non-text/image modalities (e.g. audio-only) are skipped.
+func clientModelChatEligible(model clientModel) bool {
+	if len(model.InputModalities) == 0 {
+		return true
+	}
+	for _, modality := range model.InputModalities {
+		if cliModality(strings.ToLower(strings.TrimSpace(modality))) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergePublic supplements facts with live public catalog values. Endpoints and
@@ -257,16 +322,44 @@ type catalogState struct {
 	refreshing  bool
 }
 
+// clientCatalogState caches the last successful live CLI remote catalog
+// (GET /provider/v1/models?view=client), bound to its authority and config
+// generation, along with ETag revalidation state for 304 Not Modified responses.
+type clientCatalogState struct {
+	mu              sync.Mutex
+	live            []clientModel
+	liveVersion     string
+	liveAt          time.Time
+	liveBase        string
+	liveGen         uint64
+	revalidatedAt   time.Time
+	revalidatedBase string
+	revalidatedGen  uint64
+	refreshAfter    time.Duration
+	lastAttempt     time.Time
+	lastAttemptBase string
+	lastAttemptGen  uint64
+	lastFailed      bool
+	refreshing      bool
+}
+
 const (
 	// refreshInterval bounds how often a discovery-driven live refresh may run.
 	refreshInterval = time.Minute
+	// maxClientCatalogRefreshInterval clamps server refreshAfterSeconds.
+	maxClientCatalogRefreshInterval = 15 * time.Minute
 	// catalogStaleAfter is the age beyond which a live snapshot is reported grey.
 	catalogStaleAfter = 30 * time.Minute
 	// catalogHTTPDeadline bounds the catalog probe HTTP call.
 	catalogHTTPDeadline = 15 * time.Second
-	// maxCatalogEntries bounds one decoded public catalog so a hostile response
-	// cannot expand the published set without bound.
+	// maxCatalogEntries bounds one decoded catalog so a hostile response cannot
+	// expand the published set without bound.
 	maxCatalogEntries = 5000
+	// maxCatalogBodyBytes caps the decoded client catalog payload size (including
+	// compressed Brotli/gzip responses).
+	maxCatalogBodyBytes = 8 << 20
+	// clientCatalogSchemaVersion is the schemaVersion accepted by CLI 1.100.1.
+	clientCatalogSchemaVersion = 1
 )
 
 // snapshot returns the current public catalog: the last successful live fetch
@@ -305,19 +398,48 @@ func embeddedPublicModels(index catalogIndex) []publicModel {
 	return models
 }
 
+// cliCatalogSnapshot returns the live client catalog when bound to cfg's
+// authority and config generation, otherwise nil with embedded status. A 304
+// Not Modified response against the embedded catalogVersion marks the embedded
+// snapshot revalidated and non-stale until catalogStaleAfter or a later failure.
+func (m *Manager) cliCatalogSnapshot(cfg Config) ([]clientModel, bool, catalogInfo) {
+	generation := m.configGeneration()
+	m.cliCatalog.mu.Lock()
+	defer m.cliCatalog.mu.Unlock()
+	if m.cliCatalog.live != nil && m.cliCatalog.liveBase == cfg.BaseURL && m.cliCatalog.liveGen == generation {
+		stale := m.cliCatalog.lastFailed || time.Since(m.cliCatalog.liveAt) > catalogStaleAfter
+		return m.cliCatalog.live, true, catalogInfo{
+			Count:     len(m.cliCatalog.live),
+			Source:    "live",
+			FetchedAt: m.cliCatalog.liveAt.UTC().Format(time.RFC3339),
+			Stale:     stale,
+		}
+	}
+	if !m.cliCatalog.revalidatedAt.IsZero() && m.cliCatalog.revalidatedBase == cfg.BaseURL && m.cliCatalog.revalidatedGen == generation {
+		stale := m.cliCatalog.lastFailed || time.Since(m.cliCatalog.revalidatedAt) > catalogStaleAfter
+		return nil, false, catalogInfo{
+			Source:    "embedded",
+			FetchedAt: m.cliCatalog.revalidatedAt.UTC().Format(time.RFC3339),
+			Stale:     stale,
+		}
+	}
+	return nil, false, catalogInfo{
+		Source:    "embedded",
+		FetchedAt: catalogdata.SnapshotDate,
+		Stale:     true,
+	}
+}
+
 // catalogInfoForMode reports the read-only catalog status for the current mode.
-// CLI mode always publishes the reviewed embedded snapshot; provider mode
-// reports the live snapshot or the stale last-good fallback. The count is the
-// effective published model count (whitelist and manual models applied), not a
-// fixed snapshot size.
+// Both CLI mode (GET /provider/v1/models?view=client) and provider mode
+// (GET /provider/v1/models) report their live snapshot or stale last-good
+// fallback. The count is the effective published model count (whitelist and
+// manual models applied), not a fixed snapshot size.
 func (m *Manager) catalogInfoForMode(cfg Config) catalogInfo {
 	if cfg.Mode == ModeCLI {
-		return catalogInfo{
-			Count:     len(m.publishedModels(cfg)),
-			Source:    "embedded",
-			FetchedAt: catalogdata.SnapshotDate,
-			Stale:     false,
-		}
+		_, _, info := m.cliCatalogSnapshot(cfg)
+		info.Count = len(m.publishedModels(cfg))
+		return info
 	}
 	_, info := m.catalogSnapshot(cfg)
 	info.Count = len(m.publishedModels(cfg))
@@ -330,6 +452,9 @@ func (m *Manager) catalogInfoForMode(cfg Config) catalogInfo {
 // cleared. A refresh that spans an authority or config-generation change is
 // discarded so it cannot bind a snapshot to the wrong authority.
 func (m *Manager) refreshCatalog(run chan struct{}, callbackID string) {
+	if m.bridge == nil {
+		return
+	}
 	cfg := m.config()
 	base := cfg.BaseURL
 	generation := m.configGeneration()
@@ -370,6 +495,166 @@ func (m *Manager) refreshCatalog(run chan struct{}, callbackID string) {
 	m.catalog.liveBase = base
 	m.catalog.liveGen = generation
 	m.catalog.lastFailed = false
+}
+
+// refreshCLICatalog performs at most one anonymous GET
+// /provider/v1/models?view=client per refresh interval using CLI 1.100.1's exact
+// HTTP wire profile and conditional ETag (if-none-match). A 304 Not Modified
+// revalidates the current snapshot without rewriting it; a 200 OK atomically
+// replaces the live snapshot; a failure preserves the last-good snapshot and
+// marks it stale.
+func (m *Manager) refreshCLICatalog(run chan struct{}, callbackID string) {
+	if m.bridge == nil {
+		return
+	}
+	cfg := m.config()
+	base := cfg.BaseURL
+	generation := m.configGeneration()
+
+	m.cliCatalog.mu.Lock()
+	if m.cliCatalog.refreshing {
+		m.cliCatalog.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	interval := m.cliCatalog.refreshAfter
+	if m.cliCatalog.lastFailed || interval < refreshInterval {
+		interval = refreshInterval
+	}
+	sameAttemptScope := m.cliCatalog.lastAttemptBase == base && m.cliCatalog.lastAttemptGen == generation
+	if sameAttemptScope && !m.cliCatalog.lastAttempt.IsZero() && now.Sub(m.cliCatalog.lastAttempt) < interval {
+		m.cliCatalog.mu.Unlock()
+		return
+	}
+	etag := catalogdata.ClientCatalogVersion
+	if m.cliCatalog.live != nil && m.cliCatalog.liveBase == base && m.cliCatalog.liveGen == generation && m.cliCatalog.liveVersion != "" {
+		etag = m.cliCatalog.liveVersion
+	}
+	m.cliCatalog.refreshing = true
+	m.cliCatalog.lastAttempt = now
+	m.cliCatalog.lastAttemptBase = base
+	m.cliCatalog.lastAttemptGen = generation
+	m.cliCatalog.mu.Unlock()
+
+	models, version, refreshAfter, notModified, errFetch := m.fetchClientCatalog(run, callbackID, base, etag)
+	// Read fresh config identity before taking cliCatalog.mu (consistent lock order).
+	freshGeneration := m.configGeneration()
+	freshBase := m.config().BaseURL
+
+	m.cliCatalog.mu.Lock()
+	defer m.cliCatalog.mu.Unlock()
+	m.cliCatalog.refreshing = false
+	if freshGeneration != generation || freshBase != base {
+		return
+	}
+	if errFetch != nil {
+		m.cliCatalog.lastFailed = true
+		return
+	}
+	checkedAt := time.Now()
+	if notModified {
+		if m.cliCatalog.live != nil && m.cliCatalog.liveBase == base && m.cliCatalog.liveGen == generation {
+			m.cliCatalog.liveAt = checkedAt
+		} else {
+			m.cliCatalog.revalidatedAt = checkedAt
+			m.cliCatalog.revalidatedBase = base
+			m.cliCatalog.revalidatedGen = generation
+		}
+		m.cliCatalog.lastFailed = false
+		return
+	}
+	if models == nil {
+		m.cliCatalog.lastFailed = true
+		return
+	}
+	m.cliCatalog.live = models
+	m.cliCatalog.liveVersion = version
+	m.cliCatalog.liveAt = checkedAt
+	m.cliCatalog.liveBase = base
+	m.cliCatalog.liveGen = generation
+	m.cliCatalog.refreshAfter = refreshAfter
+	m.cliCatalog.lastFailed = false
+}
+
+// fetchClientCatalog reads the anonymous CLI remote catalog using CLI 1.100.1's
+// exact HTTP wire profile (lowercase undici headers, quoted if-none-match,
+// user-agent: node, accept-encoding: br, gzip, deflate) and decompresses the
+// response under a strict byte cap.
+func (m *Manager) fetchClientCatalog(run chan struct{}, callbackID, base, etag string) ([]clientModel, string, time.Duration, bool, error) {
+	headers, wire := commandcode.ClientCatalogHeaders(etag)
+	resp, errDo := m.doHTTPDeadline(run, callbackID, http.MethodGet, joinURL(base, endpointClientModels), headers, nil, wire, catalogHTTPDeadline)
+	if errDo != nil {
+		return nil, "", 0, false, errDo
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, "", 0, true, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", 0, false, upstreamError(resp.StatusCode)
+	}
+	encoding := ""
+	if resp.Headers != nil {
+		encoding = resp.Headers.Get("Content-Encoding")
+	}
+	decodedBody, errDecode := commandcode.DecodeResponseBody(resp.Body, encoding, maxCatalogBodyBytes)
+	if errDecode != nil {
+		return nil, "", 0, false, errDecode
+	}
+	models, version, refreshAfter, errParse := decodeClientCatalog(decodedBody)
+	if errParse != nil {
+		return nil, "", 0, false, errParse
+	}
+	return models, version, refreshAfter, false, nil
+}
+
+// decodeClientCatalog validates one GET /provider/v1/models?view=client payload
+// matching CLI 1.100.1's parseModelCatalog bounds.
+func decodeClientCatalog(body []byte) ([]clientModel, string, time.Duration, error) {
+	var decoded clientCatalogPayload
+	if err := json.Unmarshal(body, &decoded); err != nil || decoded.Data == nil {
+		return nil, "", 0, catalogInvalid()
+	}
+	if decoded.SchemaVersion != clientCatalogSchemaVersion {
+		return nil, "", 0, catalogInvalid()
+	}
+	version := strings.TrimSpace(decoded.CatalogVersion)
+	if version == "" || len(version) > maxTokenLength*4 || strings.IndexFunc(version, invalidNativeRune) >= 0 {
+		return nil, "", 0, catalogInvalid()
+	}
+	if len(*decoded.Data) == 0 || len(*decoded.Data) > maxCatalogEntries {
+		return nil, "", 0, catalogInvalid()
+	}
+	models := make([]clientModel, 0, len(*decoded.Data))
+	seen := make(map[string]struct{}, len(*decoded.Data))
+	for _, item := range *decoded.Data {
+		native := nativeModelID(item.ID)
+		if native == "" || len(native) > maxNativeModelIDLen || strings.IndexFunc(native, invalidNativeRune) >= 0 {
+			return nil, "", 0, catalogInvalid()
+		}
+		if item.ContextLength < 0 {
+			return nil, "", 0, catalogInvalid()
+		}
+		if item.MaxOutputTokens != nil && *item.MaxOutputTokens < 0 {
+			return nil, "", 0, catalogInvalid()
+		}
+		if _, ok := seen[native]; ok {
+			continue
+		}
+		seen[native] = struct{}{}
+		item.ID = native
+		models = append(models, item)
+	}
+	refreshAfter := refreshInterval
+	if decoded.RefreshAfterSeconds > 0 {
+		d := time.Duration(decoded.RefreshAfterSeconds) * time.Second
+		if d > maxClientCatalogRefreshInterval {
+			d = maxClientCatalogRefreshInterval
+		}
+		if d > refreshAfter {
+			refreshAfter = d
+		}
+	}
+	return models, version, refreshAfter, nil
 }
 
 // fetchPublicCatalog reads the anonymous public catalog through the host under a
@@ -444,13 +729,25 @@ func chatCapable(model publicModel) bool {
 }
 
 // publishedModels builds the effective, deterministic model catalog for the
-// current mode. CLI mode publishes the reviewed CLI ∩ public intersection;
-// provider mode publishes the current public snapshot (live or last-good).
-// The configured whitelist narrows discovered models; manual models are then
-// merged and may override discovered metadata.
+// current mode. CLI mode publishes the live view=client catalog (filtering
+// hidden entries) when refreshed, falling back to the reviewed embedded
+// CLI ∩ public intersection; provider mode publishes the current public
+// snapshot (live or last-good), enriching capability facts from live
+// view=client metadata when available. The configured whitelist narrows
+// discovered models; manual models are then merged and may override discovered
+// metadata.
 func (m *Manager) publishedModels(cfg Config) []pluginapi.ModelInfo {
 	index := loadEmbeddedIndex()
 	whitelist := whitelistSet(cfg.Models)
+	liveCLI, liveCLIPresent, _ := m.cliCatalogSnapshot(cfg)
+
+	var liveCLIByID map[string]clientModel
+	if liveCLIPresent {
+		liveCLIByID = make(map[string]clientModel, len(liveCLI))
+		for _, model := range liveCLI {
+			liveCLIByID[model.ID] = model
+		}
+	}
 
 	facts := make([]modelFacts, 0, len(index.publicOrder))
 	if cfg.Mode == ModeProvider {
@@ -460,10 +757,14 @@ func (m *Manager) publishedModels(cfg Config) []pluginapi.ModelInfo {
 				continue
 			}
 			native := nativeModelID(model.ID)
-			cli, haveCLI := index.cli[native]
 			var entry modelFacts
-			if haveCLI {
+			haveCLI := false
+			if cm, ok := liveCLIByID[native]; ok {
+				entry = factsFromClientModel(cm, index)
+				haveCLI = true
+			} else if cli, ok := index.cli[native]; ok {
 				entry = factsFromCLI(cli)
+				haveCLI = true
 			} else {
 				entry = modelFacts{native: native}
 			}
@@ -472,6 +773,16 @@ func (m *Manager) publishedModels(cfg Config) []pluginapi.ModelInfo {
 				continue
 			}
 			facts = append(facts, entry)
+		}
+	} else if liveCLIPresent {
+		for _, model := range liveCLI {
+			if model.Hidden || !clientModelChatEligible(model) {
+				continue
+			}
+			if !allowed(whitelist, model.ID) {
+				continue
+			}
+			facts = append(facts, factsFromClientModel(model, index))
 		}
 	} else {
 		for _, native := range index.cliOrder {
@@ -500,13 +811,33 @@ func (m *Manager) publishedModels(cfg Config) []pluginapi.ModelInfo {
 		entry := modelFacts{native: manual.ID}
 		if i, ok := byNative[manual.ID]; ok {
 			entry = facts[i]
-		} else if catalog, ok := m.catalogModel(cfg, index, manual.ID); ok {
-			if cli, haveCLI := index.cli[manual.ID]; haveCLI {
+		} else if cfg.Mode == ModeProvider {
+			if catalog, ok := m.catalogModel(cfg, index, manual.ID); ok {
+				haveCLI := false
+				if cm, ok := liveCLIByID[manual.ID]; ok {
+					entry = factsFromClientModel(cm, index)
+					haveCLI = true
+				} else if cli, ok := index.cli[manual.ID]; ok {
+					entry = factsFromCLI(cli)
+					haveCLI = true
+				}
+				entry = entry.mergePublic(catalog, haveCLI)
+			}
+		} else if liveCLIPresent {
+			// Manual CLI models may opt into hidden live entries (e.g. retired
+			// or free models) while still inheriting their live capabilities.
+			if cm, ok := liveCLIByID[manual.ID]; ok {
+				entry = factsFromClientModel(cm, index)
+			} else if cli, ok := index.cli[manual.ID]; ok {
 				entry = factsFromCLI(cli)
 			}
-			entry = entry.mergePublic(catalog, entry.name != "")
-		} else if cfg.Mode != ModeProvider {
-			if cli, ok := index.cli[manual.ID]; ok {
+		} else {
+			if catalog, ok := m.catalogModel(cfg, index, manual.ID); ok {
+				if cli, haveCLI := index.cli[manual.ID]; haveCLI {
+					entry = factsFromCLI(cli)
+				}
+				entry = entry.mergePublic(catalog, entry.name != "")
+			} else if cli, ok := index.cli[manual.ID]; ok {
 				entry = factsFromCLI(cli)
 			}
 		}
@@ -600,21 +931,57 @@ func allowed(whitelist map[string]bool, native string) bool {
 // and returning false when the model is not part of the published catalog.
 func (m *Manager) lookupFacts(cfg Config, native string) (modelFacts, bool) {
 	index := loadEmbeddedIndex()
+	liveCLI, liveCLIPresent, _ := m.cliCatalogSnapshot(cfg)
+	var liveEntry clientModel
+	haveLiveCLI := false
+	if liveCLIPresent {
+		for _, candidate := range liveCLI {
+			if candidate.ID == native {
+				liveEntry = candidate
+				haveLiveCLI = true
+				break
+			}
+		}
+	}
+
 	var entry modelFacts
 	found := false
-	cli, haveCLI := index.cli[native]
-	if haveCLI {
-		entry = factsFromCLI(cli)
-	}
 	if cfg.Mode == ModeProvider {
+		haveCLI := false
+		if haveLiveCLI {
+			entry = factsFromClientModel(liveEntry, index)
+			haveCLI = true
+		} else if cli, ok := index.cli[native]; ok {
+			entry = factsFromCLI(cli)
+			haveCLI = true
+		} else {
+			entry = modelFacts{native: native}
+		}
 		if model, ok := m.catalogModel(cfg, index, native); ok {
 			entry = entry.mergePublic(model, haveCLI)
 			found = true
 		}
-	} else if haveCLI {
-		if model, ok := m.catalogModel(cfg, index, native); ok {
-			entry = entry.mergePublic(model, true)
-			found = true
+	} else if liveCLIPresent {
+		if haveLiveCLI {
+			entry = factsFromClientModel(liveEntry, index)
+			if !liveEntry.Hidden && clientModelChatEligible(liveEntry) {
+				found = true
+			}
+		} else if cli, ok := index.cli[native]; ok {
+			entry = factsFromCLI(cli)
+		} else {
+			entry = modelFacts{native: native}
+		}
+	} else {
+		cli, haveCLI := index.cli[native]
+		if haveCLI {
+			entry = factsFromCLI(cli)
+			if model, ok := m.catalogModel(cfg, index, native); ok {
+				entry = entry.mergePublic(model, true)
+				found = true
+			}
+		} else {
+			entry = modelFacts{native: native}
 		}
 	}
 	var manual ManualModel

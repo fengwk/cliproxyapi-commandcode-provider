@@ -286,7 +286,7 @@ func TestPrepareCLIChatThinking(t *testing.T) {
 			}
 			req := rpcExecutorRequest{}
 			req.AuthID, req.Model, req.Metadata = "fake-auth", modelPrefix+p.native, metadata
-			err := p.prepareCLI(req)
+			err := p.prepareCLI(req, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -297,6 +297,167 @@ func TestPrepareCLIChatThinking(t *testing.T) {
 				t.Fatal("client thinking control leaked into the native wire")
 			}
 		})
+	}
+}
+
+// OpenAI Chat and Responses clients have no native cache_control syntax, so CLI
+// mode attaches {"type":"ephemeral"} to their translated system prompt blocks
+// while leaving Claude client system prompts untouched and omitting unset
+// system prompts completely. Temperature keeps its exact raw JSON token.
+func TestPrepareCLISystemCachingAndControls(t *testing.T) {
+	t.Run("openai chat system gets ephemeral cache_control and raw temperature", func(t *testing.T) {
+		p := &plan{
+			native: "claude-sonnet-5-5", key: "fake-key",
+			clientReq: translator.FormatOpenAI, clientResp: translator.FormatOpenAI,
+			original: []byte(`{"model":"commandcode/claude-sonnet-5-5","temperature":1e-9,"messages":[{"role":"system","content":"be terse"},{"role":"user","content":"hi"}]}`),
+		}
+		req := rpcExecutorRequest{}
+		req.AuthID, req.Model, req.Metadata = "fake-auth", modelPrefix+p.native, map[string]any{"canonical_session_id": "s1"}
+		if err := p.prepareCLI(req, nil); err != nil {
+			t.Fatal(err)
+		}
+		sys := gjson.GetBytes(p.cliBody, "params.system")
+		if !sys.IsArray() || len(sys.Array()) != 1 {
+			t.Fatalf("params.system = %s, want single text block", sys.Raw)
+		}
+		if got := gjson.GetBytes(p.cliBody, "params.system.0.cache_control").Raw; got != `{"type":"ephemeral"}` {
+			t.Fatalf("params.system.0.cache_control = %s, want ephemeral", got)
+		}
+		if got := gjson.GetBytes(p.cliBody, "params.temperature").Raw; got != "1e-9" {
+			t.Fatalf("params.temperature raw = %q, want 1e-9", got)
+		}
+	})
+
+	t.Run("openai responses instructions gets ephemeral cache_control", func(t *testing.T) {
+		p := &plan{
+			native: "claude-sonnet-5-5", key: "fake-key",
+			clientReq: translator.FormatOpenAIResponse, clientResp: translator.FormatOpenAIResponse,
+			original: []byte(`{"model":"commandcode/claude-sonnet-5-5","instructions":"follow instructions","input":[{"role":"user","content":"hi"}]}`),
+		}
+		req := rpcExecutorRequest{}
+		req.AuthID, req.Model, req.Metadata = "fake-auth", modelPrefix+p.native, map[string]any{"canonical_session_id": "s2"}
+		if err := p.prepareCLI(req, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := gjson.GetBytes(p.cliBody, "params.system.0.cache_control").Raw; got != `{"type":"ephemeral"}` {
+			t.Fatalf("responses params.system.0.cache_control = %s, want ephemeral", got)
+		}
+	})
+
+	t.Run("omitted system stays omitted", func(t *testing.T) {
+		p := &plan{
+			native: "claude-sonnet-5-5", key: "fake-key",
+			clientReq: translator.FormatOpenAI, clientResp: translator.FormatOpenAI,
+			original: []byte(`{"model":"commandcode/claude-sonnet-5-5","messages":[{"role":"user","content":"hi"}]}`),
+		}
+		req := rpcExecutorRequest{}
+		req.AuthID, req.Model, req.Metadata = "fake-auth", modelPrefix+p.native, map[string]any{"canonical_session_id": "s3"}
+		if err := p.prepareCLI(req, nil); err != nil {
+			t.Fatal(err)
+		}
+		if gjson.GetBytes(p.cliBody, "params.system").Exists() {
+			t.Fatalf("params.system must be omitted when client sent no system: %s", p.cliBody)
+		}
+	})
+
+	t.Run("claude system stays verbatim without forced cache_control", func(t *testing.T) {
+		p := &plan{
+			native: "claude-sonnet-5-5", key: "fake-key",
+			clientReq: translator.FormatClaude, clientResp: translator.FormatClaude,
+			original: []byte(`{"model":"commandcode/claude-sonnet-5-5","system":"plain claude system","messages":[{"role":"user","content":"hi"}]}`),
+		}
+		req := rpcExecutorRequest{}
+		req.AuthID, req.Model, req.Metadata = "fake-auth", modelPrefix+p.native, map[string]any{"canonical_session_id": "s4"}
+		if err := p.prepareCLI(req, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := gjson.GetBytes(p.cliBody, "params.system").Raw; got != `"plain claude system"` {
+			t.Fatalf("claude string system = %s, want verbatim string", got)
+		}
+	})
+
+	t.Run("five or more openai system blocks emit at most one cache_control on last non-empty block", func(t *testing.T) {
+		p := &plan{
+			native: "claude-sonnet-5-5", key: "fake-key",
+			clientReq: translator.FormatOpenAI, clientResp: translator.FormatOpenAI,
+			original: []byte(`{
+				"model":"commandcode/claude-sonnet-5-5",
+				"messages":[
+					{"role":"system","content":"sys-1"},
+					{"role":"developer","content":"dev-2"},
+					{"role":"system","content":"sys-3"},
+					{"role":"developer","content":"dev-4"},
+					{"role":"system","content":"sys-5"},
+					{"role":"developer","content":"dev-6"},
+					{"role":"user","content":"hi"}
+				]
+			}`),
+		}
+		req := rpcExecutorRequest{}
+		req.AuthID, req.Model, req.Metadata = "fake-auth", modelPrefix+p.native, map[string]any{"canonical_session_id": "s5"}
+		if err := p.prepareCLI(req, nil); err != nil {
+			t.Fatal(err)
+		}
+		blocks := gjson.GetBytes(p.cliBody, "params.system").Array()
+		if len(blocks) < 5 {
+			t.Fatalf("expected >=5 translated system blocks, got %d (%s)", len(blocks), gjson.GetBytes(p.cliBody, "params.system").Raw)
+		}
+		marked := 0
+		markedIndex := -1
+		for i, block := range blocks {
+			if cc := block.Get("cache_control"); cc.Exists() {
+				if cc.Raw != `{"type":"ephemeral"}` {
+					t.Fatalf("block %d cache_control = %s, want ephemeral", i, cc.Raw)
+				}
+				marked++
+				markedIndex = i
+			}
+		}
+		if marked != 1 || markedIndex != len(blocks)-1 {
+			t.Fatalf("marked = %d at index %d (total %d blocks), want exactly 1 on last block", marked, markedIndex, len(blocks))
+		}
+
+		// Trailing empty or whitespace-only text blocks must not receive
+		// cache_control; marker falls back to the previous non-empty text block.
+		withTrailingBlank := attachTranslatedSystemCache([]byte(`{"system":[{"type":"text","text":"a"},{"type":"text","text":"b"},{"type":"text","text":"  \n\t "}]}`))
+		if gjson.GetBytes(withTrailingBlank, "system.2.cache_control").Exists() {
+			t.Fatalf("whitespace-only trailing system block must not get cache_control: %s", withTrailingBlank)
+		}
+		if got := gjson.GetBytes(withTrailingBlank, "system.1.cache_control").Raw; got != `{"type":"ephemeral"}` {
+			t.Fatalf("last non-empty block cache_control = %s, want ephemeral", got)
+		}
+		if gjson.GetBytes(withTrailingBlank, "system.0.cache_control").Exists() {
+			t.Fatalf("earlier system block must not get cache_control: %s", withTrailingBlank)
+		}
+		whitespaceStr := attachTranslatedSystemCache([]byte(`{"system":"   \n"}`))
+		if gjson.GetBytes(whitespaceStr, "system").Type != gjson.String {
+			t.Fatalf("whitespace-only string system must stay untouched: %s", whitespaceStr)
+		}
+	})
+}
+
+func TestManagerSessionDateStableAcrossUTCMidnight(t *testing.T) {
+	m := NewManager(nil)
+	beforeMidnight := time.Date(2026, 12, 22, 23, 55, 0, 0, time.UTC)
+	afterMidnight := time.Date(2026, 12, 23, 0, 5, 0, 0, time.UTC)
+	nextWeek := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	first := m.sessionDate("thread-a", beforeMidnight)
+	second := m.sessionDate("thread-a", afterMidnight)
+	other := m.sessionDate("thread-b", afterMidnight)
+
+	if first.Format("2006-01-02") != "2026-12-22" {
+		t.Fatalf("first date = %s", first.Format("2006-01-02"))
+	}
+	if second.Format("2006-01-02") != "2026-12-22" {
+		t.Fatalf("same thread across UTC midnight must keep initial date, got %s", second.Format("2006-01-02"))
+	}
+	if other.Format("2006-01-02") != "2026-12-23" {
+		t.Fatalf("distinct thread must use current UTC date, got %s", other.Format("2006-01-02"))
+	}
+	expired := m.sessionDate("thread-a", nextWeek)
+	if expired.Format("2006-01-02") != "2026-12-30" {
+		t.Fatalf("idle thread past TTL must refresh date, got %s", expired.Format("2006-01-02"))
 	}
 }
 

@@ -16,6 +16,21 @@ import (
 // stream, or when a worker stops for a reason other than a proven terminal.
 const streamInterruptedMessage = "stream interrupted"
 
+const (
+	// maxSessionDates caps the per-thread session date cache so config.date
+	// stays stable across UTC midnight (matching CLI 1.100.1's cached config
+	// per session) without unbounded memory growth.
+	maxSessionDates = 4096
+	// sessionDateTTL expires idle threads so long-dormant sessions eventually
+	// pick up the current UTC date.
+	sessionDateTTL = 24 * time.Hour
+)
+
+type sessionDateEntry struct {
+	started time.Time
+	seen    time.Time
+}
+
 // activeRequest tracks one in-flight host HTTP execution so quiesce/shutdown can
 // interrupt a blocked open or read and never leaves a goroutine or operation
 // behind.
@@ -46,7 +61,11 @@ type Manager struct {
 	// overwriting the new authority's snapshot.
 	generation uint64
 
-	catalog catalogState
+	catalog    catalogState
+	cliCatalog clientCatalogState
+
+	sessionDateMu sync.Mutex
+	sessionDates  map[string]sessionDateEntry
 
 	// lifeMu guards the request lifecycle registry and the current run stop
 	// channel. Registering a request and closing or replacing the run channel
@@ -70,7 +89,57 @@ type Manager struct {
 // NewManager returns a dispatcher whose host callbacks flow through bridge.
 func NewManager(bridge *Bridge) *Manager {
 	cfg, _ := parseConfig(nil)
-	return &Manager{bridge: bridge, cfg: cfg, stop: make(chan struct{}), active: map[uint64]*activeRequest{}}
+	return &Manager{
+		bridge:       bridge,
+		cfg:          cfg,
+		stop:         make(chan struct{}),
+		active:       map[uint64]*activeRequest{},
+		sessionDates: map[string]sessionDateEntry{},
+	}
+}
+
+// sessionDate returns the stable UTC session-start timestamp for threadID so
+// config.date stays constant across UTC midnight within a live session,
+// matching CLI 1.100.1's cached resolveConfig behavior.
+func (m *Manager) sessionDate(threadID string, now time.Time) time.Time {
+	now = now.UTC()
+	if threadID == "" {
+		return now
+	}
+	m.sessionDateMu.Lock()
+	defer m.sessionDateMu.Unlock()
+	if m.sessionDates == nil {
+		m.sessionDates = map[string]sessionDateEntry{}
+	}
+	if entry, ok := m.sessionDates[threadID]; ok && now.Sub(entry.seen) <= sessionDateTTL {
+		entry.seen = now
+		m.sessionDates[threadID] = entry
+		return entry.started
+	}
+	if len(m.sessionDates) >= maxSessionDates {
+		for k, entry := range m.sessionDates {
+			if now.Sub(entry.seen) > sessionDateTTL {
+				delete(m.sessionDates, k)
+			}
+		}
+		if len(m.sessionDates) >= maxSessionDates {
+			var oldestKey string
+			var oldestSeen time.Time
+			first := true
+			for k, entry := range m.sessionDates {
+				if first || entry.seen.Before(oldestSeen) {
+					oldestKey = k
+					oldestSeen = entry.seen
+					first = false
+				}
+			}
+			if !first {
+				delete(m.sessionDates, oldestKey)
+			}
+		}
+	}
+	m.sessionDates[threadID] = sessionDateEntry{started: now, seen: now}
+	return now
 }
 
 func (m *Manager) config() Config {
@@ -350,9 +419,11 @@ func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err er
 		// Static discovery follows the plugin default. Per-auth catalogs are
 		// served by model.for_auth and do not change this shared config.
 		cfg := m.config()
-		if cfg.Mode == ModeProvider {
-			if run, ok := m.beginRun(); ok {
+		if run, ok := m.beginRun(); ok {
+			if cfg.Mode == ModeProvider {
 				m.refreshCatalog(run, "")
+			} else {
+				m.refreshCLICatalog(run, "")
 			}
 		}
 		return okEnvelope(pluginapi.ModelResponse{Provider: ProviderID, Models: m.publishedModels(cfg)})
@@ -494,9 +565,11 @@ func (m *Manager) handleModelsForAuth(request []byte) ([]byte, error) {
 	}
 	cfg := shared
 	cfg.Mode = resolved.Mode
-	if cfg.Mode == ModeProvider {
-		if run, ok := m.beginRun(); ok {
+	if run, ok := m.beginRun(); ok {
+		if cfg.Mode == ModeProvider {
 			m.refreshCatalog(run, req.HostCallbackID)
+		} else {
+			m.refreshCLICatalog(run, req.HostCallbackID)
 		}
 	}
 	return okEnvelope(pluginapi.ModelResponse{Provider: ProviderID, Models: m.publishedModels(cfg)})

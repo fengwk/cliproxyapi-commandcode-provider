@@ -9,7 +9,7 @@
 
 > 本文档描述**已实现的插件契约**。除特别说明外，所有上游行为均以合成的本地 mock 验证，**没有对真实 CommandCode 服务做过生产验收**（见“与真实上游的验收状态”）。安装可使用插件商店或手动构建方式。
 
-> 当前版本 **v0.4.2**：CLI 请求先提取支持字段和适配输入，再校验、重建 CommandCode 请求；忽略 `tool_stream` 等厂商扩展，显式 `reasoning_effort` 优先于 thinking 兼容层。详见 [发布说明](docs/release-notes-v0.4.2.md)。沿用 `cmd 1.88.5` 请求层基线；不代表 TLS 指纹相同或保证缓存命中。
+> 当前 CLI 请求层与目录拉取基线已对齐 `cmd 1.100.1`（`POST /v1/generate`、`GET /v1/billing/*`、`GET /provider/v1/models?view=client` 指纹级动态目录刷新、`x-cli-surface: cli`、`x-taste-learning: true`、会话级稳定 `config.date` 及 `toWireSystem`/`toWireMessages` 缓存对齐），Provider 模式已按官方 Provider API 要求统一携带 `CommandCode-Session-Id` 与可选 `x-cmd-zdr: 1`。不代表 TLS 指纹相同或保证缓存命中。
 
 ## 职责边界
 
@@ -19,7 +19,7 @@
    CPA：会话识别 · 亲和 · 选凭据 · 冷却 · 重试 · 故障转移
         │
    CommandCode 插件：请求校验 · 模型路由 · 协议转换 · 请求封装
-        ├── cli      : POST <base-url>/alpha/generate（NDJSON 上游）
+        ├── cli      : POST <base-url>/v1/generate（NDJSON 上游）
         └── provider : POST <base-url>/provider/v1/*（按 supported_endpoints）
         │
    CPA：usage / 错误 / 冷却 / 故障转移
@@ -56,10 +56,10 @@ plugins:
 
 ```bash
 make build        # 产物 dist/<goos>/<goarch>/cliproxyapi-commandcode-provider.{so,dylib}
-make package VERSION=0.4.2   # 生成插件商店 ZIP（含 metadata.json 与 .zip.sha256）
+make package VERSION=0.5.0   # 生成插件商店 ZIP（含 metadata.json 与 .zip.sha256）
 ```
 
-`make package` 的归档名与 `metadata.json` 使用 `VERSION`：显式传 `VERSION=0.4.2` 时归档为 `cliproxyapi-commandcode-provider_0.4.2_<goos>_<goarch>.zip`；不传则非 tag 本地构建使用 `0.4.2-dev+<short-sha>`。发布由 tag 决定版本。
+`make package` 的归档名与 `metadata.json` 使用 `VERSION`：显式传 `VERSION=0.5.0` 时归档为 `cliproxyapi-commandcode-provider_0.5.0_<goos>_<goarch>.zip`；不传则非 tag 本地构建使用 `0.5.0-dev+<short-sha>`。发布由 tag 决定版本。
 
 把动态库放到 `<plugins.dir>/<goos>/<goarch>/cliproxyapi-commandcode-provider.{so,dylib,dll}`。注意 Linux 产物依赖 glibc，**不适用于 musl/Alpine**。
 
@@ -73,13 +73,13 @@ plugins:
     cliproxyapi-commandcode-provider:
       enabled: true
       mode: cli                 # 仅缺省默认：cli | provider；不覆盖已有 per-auth mode
-      base-url: "https://api.commandcode.ai"   # 仅 authority，不含 /alpha 或 /provider/v1
+      base-url: "https://api.commandcode.ai"   # 仅 authority，不含 /v1 或 /provider/v1
       zdr: false                # Zero Data Retention 默认关闭（opt-in）
       # models: [...]           # 可选白名单，不创造目录外路由
       # manual-models: [...]    # 显式新增/覆盖模型 metadata
 ```
 
-- **`mode`**：只作为**旧凭据默认模式**。没有根级 `mode` 的旧 auth，以及导入请求未传 `mode` 时，使用该值（缺省 `cli`）。已写入 auth 的显式 `mode` 不受它改变；改这个 YAML **不会**把所有凭据切到同一模式。`cli` 走 `/alpha/generate`；`provider` 走 `/provider/v1/*`。非法 YAML 保留旧配置快照，不产生半切换。
+- **`mode`**：只作为**旧凭据默认模式**。没有根级 `mode` 的旧 auth，以及导入请求未传 `mode` 时，使用该值（缺省 `cli`）。已写入 auth 的显式 `mode` 不受它改变；改这个 YAML **不会**把所有凭据切到同一模式。`cli` 走 `/v1/generate`；`provider` 走 `/provider/v1/*`。非法 YAML 保留旧配置快照，不产生半切换。
 - **`base-url`** 只写 API authority，可选带一个**路径前缀**（例如反向代理下的 `/commandcode`）；**不要**附加 `/v1`、`/alpha` 或 `/provider/v1`，插件在 authority+前缀之后自行拼接版本化路径。生产必须使用 HTTPS；禁止 URL 中含 userinfo/query/fragment。
 - **`zdr`** 默认 `false`（与原 CLI 一致）；`true` 时发送 `x-cmd-zdr: 1`，遇到 `422 cmd_zdr_no_providers` 原样上报，**不会撤掉 ZDR 再重试**。
 - **`models`** 只是白名单，不新增目录外模型。
@@ -102,7 +102,7 @@ plugins:
 
 v0.1.0 遗漏了宿主保留字段 `store`，商店安装后可能在 `plugin.register` / `plugin.reconfigure` 返回 `invalid config yaml`；全局和实例开关开启也无法解决。这同时会导致插件名称、可视化配置字段和管理菜单缺失。
 
-**v0.1.1 起已修复**：刷新插件商店，升级或重新安装当前版本 **v0.4.2**。保留现有插件设置及凭据，无须移除 `store` 元数据或修改 CPA 核心。若之前为临时恢复而删除了 `store`，通过商店安装当前版本，让 CPA 重建对应新版本的元数据；不要原样恢复旧 `store.version`，以免重新选择旧库。反复安装同一个 v0.1.0 不能解决问题。
+**v0.1.1 起已修复**：刷新插件商店，升级或重新安装当前版本 **v0.5.0**。保留现有插件设置及凭据，无须移除 `store` 元数据或修改 CPA 核心。若之前为临时恢复而删除了 `store`，通过商店安装当前版本，让 CPA 重建对应新版本的元数据；不要原样恢复旧 `store.version`，以免重新选择旧库。反复安装同一个 v0.1.0 不能解决问题。
 
 ## 导入 CommandCode 密钥
 
@@ -146,19 +146,19 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 
 ## 会话亲和与合成 workspace
 
-- 上游身份的唯一权威输入是 CPA metadata 的 `canonical_session_id`；插件仅把自己的模型上显式的 `x-commandcode-session` 适配为 CPA 亲和头，已有亲和头优先保留。插件**不对 body/prompt 做内容哈希**。
-- 上游 thread 是 **v4 格式稳定派生 UUID**：以选中凭据为秘密根，使用分段编码、用途隔离的 HMAC-SHA256，将 `AuthID + canonical_session_id` 映射为 UUID 并设置 version/variant 位。不是原生随机 UUID；同一凭据/auth/session 跨请求、跨重启稳定，换 key/auth/session 后隔离，不受模型或 CLI 版本影响。
+- 上游身份的唯一权威输入是 CPA metadata 的 `canonical_session_id`；插件仅把自己的模型上显式的 `CommandCode-Session-Id`、`x-commandcode-session`、`x-deepseek-harness-session-id`、`agent-session-id` 适配为 CPA 亲和头，已有亲和头优先保留。插件**不对 body/prompt 做内容哈希**。
+- 上游会话/thread 是 **v4 格式稳定派生 UUID**：以选中凭据为秘密根，使用分段编码、用途隔离的 HMAC-SHA256，将 `AuthID + canonical_session_id` 映射为 UUID 并设置 version/variant 位。不是原生随机 UUID；同一凭据/auth/session 跨请求、跨重启稳定，换 key/auth/session 后隔离，不受模型或 CLI 版本影响。Provider 模式在 `/provider/v1/{chat/completions,responses,messages}` 统一携带 `CommandCode-Session-Id`（若无 `canonical_session_id` 则退用 CPA `derived_session_id`，仍无则生成单次随机 UUIDv4，避免触发 `400 session_id_required`）。
 - CLI 模式发送**合成 workspace**：`workingDir=/home/<login>/proj/<project>`；固定 64 项 login 池、64 项项目池，每凭据稳定取 4～8 个不重复项目，由会话稳定选择。`x-project-slug` 从完整 workingDir 派生，header/body 共用一个身份对象。不同凭据允许共享池项。
-- `isGitRepo=false`、空 Git 字段、`memory/taste/skills=null`、每次逻辑请求取当前 UTC 日期、`params.stream` 恒为 `true`；pause_turn 续跑复用原身份和 body。插件不读取宿主工作目录/Git，也不创建这些路径。跨日请求日期可能改变，与长驻 CLI 的环境生命周期不同。
-- 请求保留双值 `Content-Type: application/json, application/json`、普通聊天省略 `mode`/`promptCache`；支持 `br, gzip, deflate`。字符串 system 保持字符串，结构化 system 和显式 cache/TTL 保留；JSON 不转义 HTML 或 U+2028/U+2029，保留工具原始数值与键序。
+- `isGitRepo=false`、空 Git 字段、`memory/taste/skills=null`、`config.date` 按会话线程（`threadId`）稳定保留起始 UTC 日期（跨 UTC 午夜不变，24h 闲置后刷新）、`params.stream` 恒为 `true`；pause_turn 续跑复用原身份和 body。插件不读取宿主工作目录/Git，也不创建这些路径。
+- 请求对齐 `cmd 1.100.1`：`POST /v1/generate`，发送 `x-cli-surface: cli`、`x-taste-learning: true`、双值 `Content-Type: application/json, application/json`，普通聊天省略 `mode`/`promptCache`/`subagent`；支持 `br, gzip, deflate`。未传 `system` 时省略 `params.system`；OpenAI Chat/Responses 转换出的 `system` 仅在最后一个非空文本块附带 1 个原生 `{"type":"ephemeral"}` 缓存标记，结构化 `system` 的 `cache_control` 规范为 `{"type":"ephemeral"}`；`params.messages` 按 `toWireMessages` 不附带非原生 `cache_control`；不向客户端 system 块文本追加官方 `toWireSystem` 的 `\n`；JSON 不转义 HTML 或 U+2028/U+2029，保留工具原始数值与 `temperature` 原始数字字面量。
 - session affinity 只能减少换 key 与上下文波动，**不保证**上游缓存命中率。
 
 ## 模型路由
 
 CPA 仍按模型选凭据；插件不自建选 key 调度。`model.for_auth` 与执行使用同一套严格解析：最新 AuthMetadata > AuthAttributes > StorageJSON > YAML 默认。字段缺失才看下一来源；显式存在但类型错误、空值或非法则失败，不降级。执行前把所选模式绑定到**当前请求**的配置副本；异步执行和续跑沿用该快照，不改共享配置。
 
-- **CLI 凭据**：基于审阅的 CLI `1.88.5` 110 模型快照和公开目录快照，发布交集（默认 95 个，白名单与合格手动模型会改变数量）；上游 wire 不因客户端协议改变，均经 `/alpha/generate` NDJSON。CLI-only/别名条目需要显式 `manual-models` 注册。显式声明 text/image 以外输入的手动条目不发布、不执行。
-- **Provider 凭据**：即使 YAML 默认是 `cli`，也会触发匿名 `GET <base-url>/provider/v1/models`（不携带凭据），并以当前目录的 `supported_endpoints` 路由：
+- **CLI 凭据**：按 `cmd 1.100.1` 远程目录协议发起匿名 `GET <base-url>/provider/v1/models?view=client`（完全对齐官方 Node fetch/undici 的 10 头顺序、小写头名、`if-none-match` 条件刷新、`304 Not Modified` 与 Brotli/gzip/deflate 解压），动态发布非隐藏模型（隐藏条目仅在显式 `manual-models` 中才发布并继承实时能力）；网络未就绪或刷新失败时回退内置审阅快照（`1.100.1` 139/117 交集，默认 114 项）或保留 last-good 并标记 stale。上游 wire 不因客户端协议改变，均经 `/v1/generate` NDJSON。显式声明 text/image 以外输入的手动条目不发布、不执行。
+- **Provider 凭据**：即使 YAML 默认是 `cli`，也会触发匿名 `GET <base-url>/provider/v1/models`（不携带凭据；如已拉取同 authority 的实时 client 目录，同时复用其最新能力元数据），并以当前目录的 `supported_endpoints` 路由：
   1. 模型声明了客户端原协议 → 直接用同协议 endpoint。
   2. 否则选择目录声明支持、且公共 SDK 已注册双向转换的确定性 endpoint。
   3. 无可用映射 → 本地 `400`，绝不把请求发到错误 endpoint 再“试另一种模式”。
@@ -179,13 +179,13 @@ Body: {"auth_index":"<来自 keys 列表的 index>"}
 
 `monthly`（月度额度）只有在能从可信来源得到月度总额时才发布，`remainingFraction = clamp(monthlyCredits / total, 0, 1)`，其 `description`（纯文本，经控制字符/长度清洗）注明总额与来源：
 
-- `/alpha/billing/credits` 返回可用的本期授额 `monthlyCreditsGranted`（可选字段）时，`total = max(grant, 官网套餐基准)`；该字段非法（类型错误/溢出/负数）只禁止月度且**不**回退静态基准，不破坏可信的三项余额、`total` 与五/周窗口；`null`/缺失视为缺失，`0` 走基准；
+- `/v1/billing/credits` 返回可用的本期授额 `monthlyCreditsGranted`（可选字段）时，`total = max(grant, 官网套餐基准)`；该字段非法（类型错误/溢出/负数）只禁止月度且**不**回退静态基准，不破坏可信的三项余额、`total` 与五/周窗口；`null`/缺失视为缺失，`0` 走基准；
 - 否则按**带日期的官网套餐基准快照**（2026-10-14，来源 commandcode.ai 公开静态 `plan-tiers` 资源）：已知套餐用其基准，`teams-pro` 按有效席位（`floor(quantity)`，缺失或 `<1` 记 1）乘每席位基准；席位 `quantity` 非法只禁止 teams-pro 基准分支（不默认成 1 席），不影响个人基准或有效授额；未知套餐且无授额时**不发布**月度窗口；
 - `past_due`、月余额缺失、非法授额、总额 `≤0` 或溢出均不发布月度窗口；`past_due` 不因可选 `quantity` 类型异常而失效；`resetTime` 只取真实账期（RFC3339 或 `YYYY-MM-DD`），**不推测固定自然月**；明确非空 `cancelAt`（取消）或 `pendingPhase`（待生效）时只省略 `resetTime`（`null`/缺失/空 `cancelAt` 仍走真实日期），`remainingFraction`/来源/`summary`/五小时与周窗口不变。
 
 `summary` 只展示 credits API 明确给出的 `monthly_credits`/`purchased_credits`/`free_credits` 与同账号 `total_credits`，`unit=credits`、`format=number`，**不猜 USD**。月余额（`monthly_credits`）是剩余量，**不是**月度上限；不把它当分母，也不把旧额度、充值或免费余额混入月 cap。
 
-官网 Web 走 `/internal/billing/**`，插件与 CLI 走 `/alpha/billing/**`；公开静态资源证明的字段形状**不等于**每个账号的 `/alpha` 响应都会返回 `monthlyCreditsGranted`。本仓库在**无真实账号/凭据**下验收，**未实测真实账号返回**。
+官网 Web 走 `/internal/billing/**`，插件与 CLI 走 `/v1/billing/**`；公开静态资源证明的字段形状**不等于**每个账号的 `/v1` 响应都会返回 `monthlyCreditsGranted`。本仓库在**无真实账号/凭据**下验收，**未实测真实账号返回**。
 
 宿主 reset cooldown 只重置 CPA 本地路由状态，**绝不**表示恢复供应商额度。
 

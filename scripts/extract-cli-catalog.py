@@ -29,6 +29,7 @@ SOURCE_LINE = "Installed command-code CLI static catalog, facts only"
 MIN_ENTRIES, SIGNATURE_WINDOW = 40, 256
 OUTPUT_FIELDS = ("id", "name", "inputModalities", "reasoningEfforts", "contextWindow", "maxOutputTokens", "reasoning")
 IDENT = r"[A-Za-z_$][\w$]*"
+DOTTED_IDENT = IDENT + r"(?:\." + IDENT + r")*"
 ASSIGN = re.compile(IDENT + r"=\s*\{")
 FIRST_ENTRY = re.compile(r"{\s*" + IDENT + r"\s*:\s*{\s*id\s*:\s*\"")
 PROP_KEY = re.compile(r"(" + IDENT + r")\s*:")
@@ -134,7 +135,7 @@ def _parse_scalar(source: str, i: int):
                 raise ExtractError(f"{j}: {kind} value inside array is not a static fact")
             items.append(value)
         return "array", items, end
-    if m := re.match(IDENT, source[i:]):
+    if m := re.match(DOTTED_IDENT, source[i:]):
         return "identifier", m.group(0), i + m.end()
     raise ExtractError(f"{i}: unsupported catalog literal ({source[i:i+12]!r})")
 

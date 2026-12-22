@@ -15,7 +15,7 @@ var headerTestIdentity = UpstreamIdentity{
 	ProjectSlug: "home-alex-proj-alpha-services",
 }
 
-// The header values and profile order are the reviewed 1.88.5 HTTPS golden.
+// The header values and profile order are the reviewed 1.100.1 HTTPS golden.
 // host/content-length stay absent from the header map (host-owned values) while
 // the profile pins them at the first/last wire position; connection is a single
 // explicit close; accept-encoding declares the HTTPS br baseline.
@@ -30,8 +30,9 @@ func TestRequestHeadersGolden(t *testing.T) {
 		"User-Agent":             "cli",
 		"x-command-code-version": catalogdata.CLIVersion,
 		"x-cli-environment":      "production",
+		"x-cli-surface":          "cli",
 		"x-project-slug":         headerTestIdentity.ProjectSlug,
-		"x-taste-learning":       "false",
+		"x-taste-learning":       "true",
 		"x-session-id":           headerTestIdentity.ThreadID,
 		"Authorization":          "Bearer secret-key",
 		"accept":                 "*/*",
@@ -58,10 +59,10 @@ func TestRequestHeadersGolden(t *testing.T) {
 	}
 	wantOrder := []string{
 		"host", "connection", "content-type", "User-Agent",
-		"x-command-code-version", "x-cli-environment", "x-project-slug",
-		"x-taste-learning", "x-session-id", "Authorization", "x-cmd-zdr",
-		"traceparent", "accept", "accept-language", "sec-fetch-mode",
-		"accept-encoding", "content-length",
+		"x-command-code-version", "x-cli-environment", "x-cli-surface",
+		"x-project-slug", "x-taste-learning", "x-session-id", "Authorization",
+		"x-cmd-zdr", "traceparent", "accept", "accept-language",
+		"sec-fetch-mode", "accept-encoding", "content-length",
 	}
 	if got, want := strings.Join(profile.HeaderProfile, ","), strings.Join(wantOrder, ","); got != want {
 		t.Fatalf("header profile = %v, want %v", profile.HeaderProfile, wantOrder)
@@ -115,5 +116,49 @@ func TestRequestHeadersRejectsInjection(t *testing.T) {
 				t.Fatalf("key %q must be rejected", key)
 			}
 		})
+	}
+}
+
+// The client catalog headers and profile order must match CLI 1.100.1's plain
+// Node fetch to GET /provider/v1/models?view=client over HTTPS.
+func TestClientCatalogHeadersGolden(t *testing.T) {
+	header, profile := ClientCatalogHeaders(catalogdata.ClientCatalogVersion)
+	expected := map[string]string{
+		"connection":      "close",
+		"accept":          "application/json",
+		"if-none-match":   `"` + catalogdata.ClientCatalogVersion + `"`,
+		"accept-language": "*",
+		"sec-fetch-mode":  "cors",
+		"user-agent":      "node",
+		"pragma":          "no-cache",
+		"cache-control":   "no-cache",
+		"accept-encoding": "br, gzip, deflate",
+	}
+	for key, want := range expected {
+		if got := header.Get(key); got != want {
+			t.Errorf("header %q = %q, want %q", key, got, want)
+		}
+	}
+	if header.Get("Authorization") != "" || header.Get("host") != "" {
+		t.Errorf("catalog headers must be anonymous and leave host host-owned")
+	}
+	if profile == nil || !profile.HTTP1Only || !profile.DisableAutoCompression {
+		t.Fatalf("wire profile = %+v", profile)
+	}
+	wantOrder := []string{
+		"host", "connection", "accept", "if-none-match",
+		"accept-language", "sec-fetch-mode", "user-agent",
+		"pragma", "cache-control", "accept-encoding",
+	}
+	if got, want := strings.Join(profile.HeaderProfile, ","), strings.Join(wantOrder, ","); got != want {
+		t.Fatalf("header profile = %v, want %v", profile.HeaderProfile, wantOrder)
+	}
+
+	// Empty or unsafe ETag tokens omit conditional headers instead of smuggling.
+	for _, bad := range []string{"", "bad\"quote", "line\nbreak", "has space"} {
+		h, _ := ClientCatalogHeaders(bad)
+		if h.Get("if-none-match") != "" || h.Get("pragma") != "" || h.Get("cache-control") != "" {
+			t.Errorf("etag %q must omit conditional/no-cache headers: %+v", bad, h)
+		}
 	}
 }

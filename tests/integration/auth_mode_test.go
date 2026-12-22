@@ -64,7 +64,7 @@ func TestAuthModeMixedPoolPinsKeyToEndpoint(t *testing.T) {
 	seen := map[string]string{}
 	for _, call := range calls {
 		key := upstreamKeyOf(t, call)
-		wantPath := "/alpha/generate"
+		wantPath := "/v1/generate"
 		if key == keyBeta {
 			wantPath = "/provider/v1/chat/completions"
 		}
@@ -132,7 +132,7 @@ func TestAuthModeOnlyModelsSelectMatchingAuth(t *testing.T) {
 
 	wire.reset()
 	observeOK(t, h, cliOnlyModel, "cli-only-session")
-	assertOnlyRoute(t, wire, keyAlpha, "/alpha/generate", cliOnlyModel)
+	assertOnlyRoute(t, wire, keyAlpha, "/v1/generate", cliOnlyModel)
 
 	status, body := h.doJSON(t, http.MethodGet, pluginSettingsPath(), nil, managementHeaders())
 	if status != http.StatusOK || !bytes.Contains(body, []byte(`"default_mode":"cli"`)) {
@@ -164,7 +164,7 @@ func TestAuthModeHotPatchChangesWire(t *testing.T) {
 
 	h.wire.reset()
 	observeOK(t, h, familyChatOnly, "before-patch")
-	assertOnlyRoute(t, h.wire, keyAlpha, "/alpha/generate", familyChatOnly)
+	assertOnlyRoute(t, h.wire, keyAlpha, "/v1/generate", familyChatOnly)
 
 	files := listedFiles(t, h)
 	var target keyModeFile
@@ -245,8 +245,8 @@ func TestAuthModeRestartKeepsExplicitAndAdoptsDefault(t *testing.T) {
 	// Listing only proves the files were parsed. Model registration is still
 	// asynchronous, so keep issuing fresh sessions until both keys are selected.
 	awaitRoutes(t, h1, "restart-before", map[string]string{
-		keyAlpha: "/alpha/generate",
-		keyBeta:  "/alpha/generate",
+		keyAlpha: "/v1/generate",
+		keyBeta:  "/v1/generate",
 	})
 	h1.Stop()
 
@@ -260,7 +260,7 @@ func TestAuthModeRestartKeepsExplicitAndAdoptsDefault(t *testing.T) {
 	waitForAuth(t, h2, explicitName, modeCLI, "auth")
 	waitForAuth(t, h2, legacyName, modeProvider, "default")
 	awaitRoutes(t, h2, "restart-after", map[string]string{
-		keyAlpha: "/alpha/generate",
+		keyAlpha: "/v1/generate",
 		keyBeta:  "/provider/v1/chat/completions",
 	})
 }

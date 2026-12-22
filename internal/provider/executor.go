@@ -53,10 +53,11 @@ type plan struct {
 	original   []byte
 
 	// Provider mode.
-	wire       translator.Format
-	sdk        translator.Format
-	endpoint   string
-	translated []byte
+	wire              translator.Format
+	sdk               translator.Format
+	endpoint          string
+	translated        []byte
+	providerSessionID string
 
 	// CLI mode.
 	public     string
@@ -112,7 +113,7 @@ func (m *Manager) prepare(req rpcExecutorRequest, stream bool) (*plan, error) {
 	}
 	var errPlan error
 	if cfg.Mode == ModeCLI {
-		errPlan = p.prepareCLI(req)
+		errPlan = p.prepareCLI(req, m.sessionDate)
 	} else {
 		errPlan = p.prepareProvider(req)
 	}
@@ -150,10 +151,15 @@ func (p *plan) prepareProvider(req rpcExecutorRequest) error {
 	if errBody != nil {
 		return errBody
 	}
+	sessionID, errSession := resolveProviderSessionID(req, p.key)
+	if errSession != nil {
+		return errSession
+	}
 	p.wire = target
 	p.sdk = sdkFormatFor(target)
 	p.endpoint = endpoint
 	p.translated = converted
+	p.providerSessionID = sessionID
 	return nil
 }
 
@@ -425,9 +431,10 @@ func wrapCodexTerminal(native []byte) []byte {
 }
 
 // providerHeaders builds a fresh upstream header set for the public API. Bearer
-// auth is used uniformly; the Anthropic endpoint adds its protocol version.
-// Frontend headers are never forwarded.
-func providerHeaders(wire translator.Format, key string, stream bool) http.Header {
+// auth and CommandCode-Session-Id are sent uniformly across all chat endpoints;
+// ZDR is opt-in (x-cmd-zdr: 1), and the Anthropic endpoint adds its protocol
+// version. Frontend headers are never forwarded.
+func providerHeaders(wire translator.Format, key, sessionID string, zdr, stream bool) http.Header {
 	headers := http.Header{}
 	headers.Set("Content-Type", "application/json")
 	if stream {
@@ -436,6 +443,12 @@ func providerHeaders(wire translator.Format, key string, stream bool) http.Heade
 		headers.Set("Accept", "application/json")
 	}
 	headers.Set("Authorization", "Bearer "+key)
+	if sessionID != "" {
+		headers.Set(providerSessionHeader, sessionID)
+	}
+	if zdr {
+		headers.Set("x-cmd-zdr", "1")
+	}
 	if wire == translator.FormatClaude {
 		headers.Set("anthropic-version", "2023-06-01")
 	}
@@ -457,7 +470,7 @@ func (m *Manager) execute(req rpcExecutorRequest) (pluginapi.ExecutorResponse, e
 // executeProvider performs one non-streaming /provider/v1 call and, when the
 // client protocol differs, converts the response back through the public SDK.
 func (m *Manager) executeProvider(p *plan, req rpcExecutorRequest) (pluginapi.ExecutorResponse, error) {
-	resp, errDo := m.doHTTP(p.run, req.HostCallbackID, http.MethodPost, joinURL(p.cfg.BaseURL, p.endpoint), providerHeaders(p.wire, p.key, false), p.translated, nil)
+	resp, errDo := m.doHTTP(p.run, req.HostCallbackID, http.MethodPost, joinURL(p.cfg.BaseURL, p.endpoint), providerHeaders(p.wire, p.key, p.providerSessionID, p.cfg.ZDR, false), p.translated, nil)
 	if errDo != nil {
 		return pluginapi.ExecutorResponse{}, errDo
 	}
@@ -515,7 +528,7 @@ func (m *Manager) streamProvider(p *plan, req rpcExecutorRequest) error {
 	if !ok {
 		return unavailable()
 	}
-	start, errOpen := m.openStream(key, p.run, req.HostCallbackID, http.MethodPost, joinURL(p.cfg.BaseURL, p.endpoint), providerHeaders(p.wire, p.key, true), p.translated, nil)
+	start, errOpen := m.openStream(key, p.run, req.HostCallbackID, http.MethodPost, joinURL(p.cfg.BaseURL, p.endpoint), providerHeaders(p.wire, p.key, p.providerSessionID, p.cfg.ZDR, true), p.translated, nil)
 	if errOpen != nil {
 		m.finishRequest(key)
 		return errOpen

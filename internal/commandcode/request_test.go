@@ -67,8 +67,25 @@ func TestBuildRequestIdentityConfig(t *testing.T) {
 	if obj["threadId"] != validUUID {
 		t.Errorf("threadId = %v, want the identity thread", obj["threadId"])
 	}
-	if params := obj["params"].(map[string]any); len(params["system"].([]any)) != 0 {
-		t.Errorf("system = %v, want an empty array when the client omits it", params["system"])
+	if params := obj["params"].(map[string]any); params["system"] != nil {
+		t.Errorf("system = %v, want omitted when the client omits it", params["system"])
+	}
+	if _, exists := obj["params"].(map[string]any)["system"]; exists {
+		t.Errorf("params.system key must be omitted when unset")
+	}
+	emptyStr := mustBuild(t, `{"model":"m","system":"","messages":[]}`, RequestOptions{
+		Model:    "native/m",
+		Identity: testIdentity(validUUID),
+	})
+	if got, exists := emptyStr["params"].(map[string]any)["system"]; !exists || got != "" {
+		t.Errorf("explicit empty string system = %v (exists=%v), want empty string", got, exists)
+	}
+	emptyArr := mustBuild(t, `{"model":"m","system":[],"messages":[]}`, RequestOptions{
+		Model:    "native/m",
+		Identity: testIdentity(validUUID),
+	})
+	if _, exists := emptyArr["params"].(map[string]any)["system"]; exists {
+		t.Errorf("empty array system must be omitted")
 	}
 	for _, key := range []string{"mode", "promptCache"} {
 		if _, exists := obj[key]; exists {
@@ -228,8 +245,10 @@ func TestBuildRequestSystemUnion(t *testing.T) {
 	if second["text"] != "b" {
 		t.Fatalf("second system segment = %v", second)
 	}
-	if cc := second["cache_control"].(map[string]any); cc["type"] != "ephemeral" || cc["ttl"] != "5m" {
+	if cc := second["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
 		t.Fatalf("second segment cache_control = %v", cc)
+	} else if _, hasTTL := cc["ttl"]; hasTTL {
+		t.Fatalf("system cache_control must normalize ttl away to match CLI 1.100.1 toWireSystem: %v", cc)
 	}
 }
 
@@ -318,8 +337,9 @@ func TestBuildRequestClampsDefaultToCap(t *testing.T) {
 	}
 }
 
-// A legal cache_control ttl (5m/1h) is preserved to the wire rather than
-// dropped, on system and message text blocks alike.
+// Legal cache_control ttl (5m/1h) is accepted on input: system blocks emit the
+// native CLI 1.100.1 {"type":"ephemeral"} shape without non-native ttl, while
+// message blocks omit cache_control to match toWireMessages.
 func TestBuildRequestCacheControlTTL(t *testing.T) {
 	payload := `{
 	  "model":"m",
@@ -330,20 +350,26 @@ func TestBuildRequestCacheControlTTL(t *testing.T) {
 	params := obj["params"].(map[string]any)
 
 	sys := params["system"].([]any)[0].(map[string]any)["cache_control"].(map[string]any)
-	if sys["type"] != "ephemeral" || sys["ttl"] != "1h" {
+	if sys["type"] != "ephemeral" {
 		t.Fatalf("system cache_control = %v", sys)
 	}
+	if _, hasTTL := sys["ttl"]; hasTTL {
+		t.Fatalf("system cache_control must not emit non-native ttl: %v", sys)
+	}
 	msg := params["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)
-	cc := msg["cache_control"].(map[string]any)
-	if cc["type"] != "ephemeral" || cc["ttl"] != "5m" {
-		t.Fatalf("message cache_control = %v", cc)
+	if _, hasCC := msg["cache_control"]; hasCC {
+		t.Fatalf("message blocks must omit cache_control to match CLI 1.100.1 toWireMessages: %v", msg)
 	}
 }
 
 func TestBuildRequestRejectsIllegalTTL(t *testing.T) {
-	payload := `{"model":"m","system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral","ttl":"2h"}}],"messages":[]}`
-	if _, err := BuildRequest([]byte(payload), RequestOptions{Model: "native/m", Identity: testIdentity(validUUID)}); err == nil {
-		t.Fatalf("illegal cache_control ttl must be rejected")
+	for _, payload := range []string{
+		`{"model":"m","system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral","ttl":"2h"}}],"messages":[]}`,
+		`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral","ttl":"2h"}}]}]}`,
+	} {
+		if _, err := BuildRequest([]byte(payload), RequestOptions{Model: "native/m", Identity: testIdentity(validUUID)}); err == nil {
+			t.Fatalf("illegal cache_control ttl must be rejected: %s", payload)
+		}
 	}
 }
 
@@ -385,7 +411,7 @@ func TestBuildRequestJSONWireEncoding(t *testing.T) {
 		`{"role":"user","content":[{"type":"text","text":""},` +
 		`{"type":"text","text":"sep` + sep + `here"},` +
 		`{"type":"text","text":"\\u2028 literal"},` +
-		`{"type":"text","text":"\\` + sep + `pair","cache_control":{"type":"ephemeral"}}]}],` +
+		`{"type":"text","text":"\\` + sep + `pair"}]}],` +
 		`"tools":[],"system":"first <b>&","max_tokens":64000,"stream":true,"temperature":1e-9}}`
 
 	if !bytes.Equal(out, []byte(want)) {

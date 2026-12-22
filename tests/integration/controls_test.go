@@ -178,8 +178,8 @@ func TestNativeControlsPreserved(t *testing.T) {
 				t.Fatalf("%s issued %d upstream calls, want 1", client.name, len(calls))
 			}
 			call := calls[0]
-			if call.Path != "/alpha/generate" {
-				t.Fatalf("%s used upstream path %q, want /alpha/generate", client.name, call.Path)
+			if call.Path != "/v1/generate" {
+				t.Fatalf("%s used upstream path %q, want /v1/generate", client.name, call.Path)
 			}
 			params := cliParams(t, call)
 			if params.Model != familyEffort {
@@ -239,7 +239,7 @@ func controlsRequest(client clientProtocol, model string) []byte {
 	return raw
 }
 
-// cliParams extracts the /alpha/generate params block.
+// cliParams extracts the /v1/generate params block.
 func cliParams(t *testing.T, call wireRequest) struct {
 	Model           string   `json:"model"`
 	MaxTokens       int64    `json:"max_tokens"`

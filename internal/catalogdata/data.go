@@ -4,9 +4,10 @@ package catalogdata
 import _ "embed"
 
 const (
-	CLIVersion   = "1.88.5"
-	BundleSHA256 = "c75b34df6487de034c4419b8919432309c966505c20b76a361dea9db80cda2fc"
-	SnapshotDate = "2026-11-09"
+	CLIVersion           = "1.100.1"
+	BundleSHA256         = "b48e2a24f8dfafb24e3c12f7ed3c31f39ac3be958725b5c72bf00045323b66dc"
+	ClientCatalogVersion = "96ad9efbaa085f9589337371cae5a8896413f7ac6643ea453e61a42e3ad4fa38"
+	SnapshotDate         = "2026-12-22"
 )
 
 //go:embed cli.json

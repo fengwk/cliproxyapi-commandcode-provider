@@ -1,16 +1,21 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
+
+	"github.com/fengwk/cliproxyapi-commandcode-provider/internal/catalogdata"
 )
 
 func testManager(mode Mode, manual ...ManualModel) *Manager {
@@ -22,8 +27,8 @@ func testManager(mode Mode, manual ...ManualModel) *Manager {
 func TestPublishedModelsCLIModeIntersection(t *testing.T) {
 	m := testManager(ModeCLI)
 	models := m.publishedModels(m.config())
-	if len(models) != 95 {
-		t.Fatalf("cli mode must publish the reviewed 95-model intersection, got %d", len(models))
+	if len(models) != 114 {
+		t.Fatalf("cli mode must publish the reviewed 114-model intersection, got %d", len(models))
 	}
 	byID := map[string]bool{}
 	for _, model := range models {
@@ -65,7 +70,7 @@ func TestPublishedModelsCapabilities(t *testing.T) {
 func TestPublishedModelsProviderEmbeddedStale(t *testing.T) {
 	m := testManager(ModeProvider)
 	models := m.publishedModels(m.config())
-	if len(models) != 95 {
+	if len(models) != 117 {
 		t.Fatalf("provider mode must publish the embedded last-good snapshot, got %d", len(models))
 	}
 	info := m.catalogInfoForMode(m.config())
@@ -163,7 +168,7 @@ func TestFactsThinkingHonest(t *testing.T) {
 	}
 }
 
-// Effective count is the reviewed 95-model intersection plus explicit manual
+// Effective count is the reviewed 114-model intersection plus explicit manual
 // additions; a whitelist still narrows the same published catalog.
 func TestCatalogCountReflectsEffectiveModels(t *testing.T) {
 	narrowed := NewManager(nil)
@@ -172,7 +177,7 @@ func TestCatalogCountReflectsEffectiveModels(t *testing.T) {
 		t.Fatalf("the catalog count must reflect the whitelist, got %d", info.Count)
 	}
 	withManual := testManager(ModeCLI, ManualModel{ID: "minimax/minimax-m3-free"})
-	if info := withManual.catalogInfoForMode(withManual.config()); info.Count != 96 {
+	if info := withManual.catalogInfoForMode(withManual.config()); info.Count != 115 {
 		t.Fatalf("the catalog count must include manual models, got %d", info.Count)
 	}
 }
@@ -493,5 +498,237 @@ func TestDecodePublicCatalogBounds(t *testing.T) {
 	models, err := decodePublicCatalog([]byte(`{"data":[{"id":"commandcode/x","context_length":7,"reasoning":true,"unknown":"y","supported_endpoints":["/chat/completions"]}]}`))
 	if err != nil || len(models) != 1 || models[0].ContextLength != 7 {
 		t.Fatalf("unknown fields must be ignored: %v %+v", err, models)
+	}
+}
+
+func compressBrotli(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := brotli.NewWriter(&buf)
+	if _, err := w.Write(raw); err != nil {
+		t.Fatalf("brotli write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("brotli close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestRefreshCLICatalogLiveBrotliAnd304(t *testing.T) {
+	liveJSON := []byte(`{
+	  "object":"list",
+	  "schemaVersion":1,
+	  "catalogVersion":"live-sha-v2",
+	  "refreshAfterSeconds":300,
+	  "data":[
+	    {"id":"brand-new/cli-model","name":"Brand New CLI","context_length":262144,"maxOutputTokens":32768,"inputModalities":["text","image"],"reasoningEfforts":["low","high"],"hidden":false},
+	    {"id":"retired/hidden-model","name":"Hidden CLI","context_length":131072,"maxOutputTokens":8192,"inputModalities":["text"],"reasoningEfforts":["medium"],"hidden":true},
+	    {"id":"audio/only-model","name":"Audio Only","context_length":4096,"maxOutputTokens":1024,"inputModalities":["audio"],"hidden":false}
+	  ]
+	}`)
+	var seenETags []string
+	var seenURLs []string
+	var callCount int
+	host := &fakeHost{}
+	host.handler = func(method string, payload []byte) (any, error) {
+		switch method {
+		case pluginabi.MethodHostHTTPOperationOpen:
+			return map[string]string{"operation_id": "op-cli"}, nil
+		case pluginabi.MethodHostHTTPDo:
+			var req HTTPDoRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				t.Fatalf("decode HTTPDoRequest: %v", err)
+			}
+			if req.Headers.Get("Authorization") != "" {
+				t.Fatalf("client catalog fetch must be anonymous")
+			}
+			if req.Headers.Get("user-agent") != "node" || req.Headers.Get("accept") != "application/json" {
+				t.Fatalf("unexpected client catalog headers: %+v", req.Headers)
+			}
+			if req.WireProfile == nil || !req.WireProfile.HTTP1Only || !req.WireProfile.DisableAutoCompression {
+				t.Fatalf("missing CLI wire profile on client catalog fetch: %+v", req.WireProfile)
+			}
+			seenURLs = append(seenURLs, req.URL)
+			seenETags = append(seenETags, req.Headers.Get("if-none-match"))
+			callCount++
+			if callCount == 1 {
+				return pluginapi.HTTPResponse{
+					StatusCode: http.StatusOK,
+					Headers:    http.Header{"Content-Encoding": []string{"br"}},
+					Body:       compressBrotli(t, liveJSON),
+				}, nil
+			}
+			return pluginapi.HTTPResponse{StatusCode: http.StatusNotModified}, nil
+		default:
+			return nil, nil
+		}
+	}
+
+	m := host.manager()
+	m.setConfig(Config{
+		Mode:         ModeCLI,
+		BaseURL:      "http://127.0.0.1:9",
+		ManualModels: []ManualModel{{ID: "retired/hidden-model"}},
+	})
+	m.refreshCLICatalog(nil, "")
+
+	if len(seenURLs) != 1 || !strings.HasSuffix(seenURLs[0], endpointClientModels) {
+		t.Fatalf("expected GET %s, got %v", endpointClientModels, seenURLs)
+	}
+	if seenETags[0] != `"`+catalogdata.ClientCatalogVersion+`"` {
+		t.Fatalf("initial if-none-match = %q, want %q", seenETags[0], `"`+catalogdata.ClientCatalogVersion+`"`)
+	}
+
+	info := m.catalogInfoForMode(m.config())
+	if info.Source != "live" || info.Stale || info.Count != 2 {
+		t.Fatalf("expected live fresh CLI catalog with 2 models (1 visible + 1 manual hidden), got %+v", info)
+	}
+	models := m.publishedModels(m.config())
+	byID := map[string]pluginapi.ModelInfo{}
+	for _, model := range models {
+		byID[model.ID] = model
+	}
+	if got, ok := byID["commandcode/brand-new/cli-model"]; !ok || got.MaxCompletionTokens != 32768 || got.Thinking == nil || len(got.Thinking.Levels) != 2 {
+		t.Fatalf("brand-new live CLI model capabilities wrong: %+v", got)
+	}
+	if got, ok := byID["commandcode/retired/hidden-model"]; !ok || !got.UserDefined || got.MaxCompletionTokens != 8192 {
+		t.Fatalf("manual hidden model must inherit live capabilities: %+v", got)
+	}
+	if _, ok := byID["commandcode/audio/only-model"]; ok {
+		t.Fatalf("audio-only model must not be published in CLI mode")
+	}
+	if _, ok := m.lookupFacts(m.config(), "brand-new/cli-model"); !ok {
+		t.Fatalf("live visible CLI model must be routable")
+	}
+	if _, ok := m.lookupFacts(m.config(), "claude-sonnet-5"); ok {
+		t.Fatalf("embedded-only model absent from live view=client must not be routable")
+	}
+
+	// Second refresh sends the new catalogVersion ETag and handles 304 Not Modified.
+	m.cliCatalog.mu.Lock()
+	m.cliCatalog.lastAttempt = time.Time{}
+	m.cliCatalog.mu.Unlock()
+	m.refreshCLICatalog(nil, "")
+	if len(seenETags) != 2 || seenETags[1] != `"live-sha-v2"` {
+		t.Fatalf("second if-none-match = %v, want live-sha-v2", seenETags)
+	}
+	info2 := m.catalogInfoForMode(m.config())
+	if info2.Source != "live" || info2.Stale || info2.Count != 2 {
+		t.Fatalf("304 must preserve fresh live catalog: %+v", info2)
+	}
+}
+
+func TestRefreshCLICatalogInitial304RevalidatesEmbedded(t *testing.T) {
+	host := &fakeHost{}
+	host.handler = func(method string, _ []byte) (any, error) {
+		switch method {
+		case pluginabi.MethodHostHTTPOperationOpen:
+			return map[string]string{"operation_id": "op"}, nil
+		case pluginabi.MethodHostHTTPDo:
+			return pluginapi.HTTPResponse{StatusCode: http.StatusNotModified}, nil
+		default:
+			return nil, nil
+		}
+	}
+	m := host.manager()
+	m.setConfig(Config{Mode: ModeCLI, BaseURL: "http://127.0.0.1:9"})
+	if info := m.catalogInfoForMode(m.config()); info.Source != "embedded" || !info.Stale {
+		t.Fatalf("unrefreshed CLI catalog must start embedded+stale: %+v", info)
+	}
+	m.refreshCLICatalog(nil, "")
+	info := m.catalogInfoForMode(m.config())
+	if info.Source != "embedded" || info.Stale || info.Count != 114 {
+		t.Fatalf("304 on embedded version must mark embedded catalog fresh: %+v", info)
+	}
+}
+
+func TestRefreshCLICatalogFailureAndAuthorityChange(t *testing.T) {
+	healthy := true
+	host := &fakeHost{}
+	host.handler = func(method string, _ []byte) (any, error) {
+		switch method {
+		case pluginabi.MethodHostHTTPOperationOpen:
+			return map[string]string{"operation_id": "op"}, nil
+		case pluginabi.MethodHostHTTPDo:
+			if !healthy {
+				return nil, errors.New("upstream down")
+			}
+			return httpOKResult(`{"schemaVersion":1,"catalogVersion":"v1","refreshAfterSeconds":60,"data":[{"id":"live/one","name":"One","context_length":8192,"inputModalities":["text"]}]}`, nil), nil
+		default:
+			return nil, nil
+		}
+	}
+	m := host.manager()
+	m.setConfig(Config{Mode: ModeCLI, BaseURL: "http://127.0.0.1:9"})
+	m.refreshCLICatalog(nil, "")
+	if info := m.catalogInfoForMode(m.config()); info.Source != "live" || info.Stale || info.Count != 1 {
+		t.Fatalf("expected fresh live snapshot: %+v", info)
+	}
+
+	healthy = false
+	m.cliCatalog.mu.Lock()
+	m.cliCatalog.lastAttempt = time.Time{}
+	m.cliCatalog.mu.Unlock()
+	m.refreshCLICatalog(nil, "")
+	if info := m.catalogInfoForMode(m.config()); info.Source != "live" || !info.Stale || info.Count != 1 {
+		t.Fatalf("failed refresh must preserve last-good live snapshot marked stale: %+v", info)
+	}
+
+	// Switching authority must drop binding to the old snapshot.
+	m.setConfig(Config{Mode: ModeCLI, BaseURL: "http://127.0.0.1:8"})
+	if info := m.catalogInfoForMode(m.config()); info.Source != "embedded" || !info.Stale {
+		t.Fatalf("authority change must fall back to embedded stale: %+v", info)
+	}
+}
+
+func TestProviderModeEnrichesCapabilitiesFromLiveCLICatalog(t *testing.T) {
+	host := &fakeHost{}
+	host.handler = func(method string, payload []byte) (any, error) {
+		switch method {
+		case pluginabi.MethodHostHTTPOperationOpen:
+			return map[string]string{"operation_id": "op"}, nil
+		case pluginabi.MethodHostHTTPDo:
+			var req HTTPDoRequest
+			_ = json.Unmarshal(payload, &req)
+			if strings.Contains(req.URL, "view=client") {
+				return httpOKResult(`{"schemaVersion":1,"catalogVersion":"v-live","refreshAfterSeconds":60,"data":[{"id":"future/model-x","name":"Future X","context_length":500000,"maxOutputTokens":65536,"inputModalities":["text","image"],"reasoningEfforts":["low","max"]}]}`, nil), nil
+			}
+			return httpOKResult(`{"data":[{"id":"commandcode/future/model-x","name":"Future X","context_length":500000,"supported_endpoints":["/messages"]}]}`, nil), nil
+		default:
+			return nil, nil
+		}
+	}
+	m := host.manager()
+	m.setConfig(Config{Mode: ModeCLI, BaseURL: "http://127.0.0.1:9"})
+	m.refreshCLICatalog(nil, "")
+	m.refreshCatalog(nil, "")
+
+	provCfg := m.config()
+	provCfg.Mode = ModeProvider
+	models := m.publishedModels(provCfg)
+	if len(models) != 1 || models[0].ID != "commandcode/future/model-x" {
+		t.Fatalf("provider models = %+v", models)
+	}
+	if models[0].MaxCompletionTokens != 65536 || models[0].Thinking == nil || len(models[0].Thinking.Levels) != 2 {
+		t.Fatalf("provider mode must enrich capabilities from live client catalog: %+v", models[0])
+	}
+	if facts, ok := m.lookupFacts(provCfg, "future/model-x"); !ok || !facts.visionEnabled() || facts.maxOutput != 65536 {
+		t.Fatalf("lookupFacts must mirror enriched capabilities: ok=%v %+v", ok, facts)
+	}
+}
+
+func TestDecodeClientCatalogBounds(t *testing.T) {
+	badCases := []string{
+		`{"schemaVersion":2,"catalogVersion":"v1","data":[{"id":"x","context_length":1}]}`,
+		`{"schemaVersion":1,"catalogVersion":"","data":[{"id":"x","context_length":1}]}`,
+		`{"schemaVersion":1,"catalogVersion":"v1","data":[]}`,
+		`{"schemaVersion":1,"catalogVersion":"v1","data":[{"id":"","context_length":1}]}`,
+		`{"schemaVersion":1,"catalogVersion":"v1","data":[{"id":"x","context_length":-1}]}`,
+		`{"schemaVersion":1,"catalogVersion":"v1","data":[{"id":"x","context_length":1,"maxOutputTokens":-5}]}`,
+	}
+	for _, body := range badCases {
+		if _, _, _, err := decodeClientCatalog([]byte(body)); err == nil {
+			t.Fatalf("invalid client catalog must be rejected: %s", body)
+		}
 	}
 }
